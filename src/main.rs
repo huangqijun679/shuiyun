@@ -290,7 +290,7 @@ fn song_row(s: &Song, on_download: Option<&SongFn>) -> adw::ActionRow {
 fn download_dir() -> std::path::PathBuf {
     glib::user_special_dir(glib::UserDirectory::Music)
         .unwrap_or_else(|| glib::home_dir().join("Music"))
-        .join("水韵")
+        .join("听屿")
 }
 
 /// 在后台线程跑阻塞的网络请求，结果回到 GTK 主线程
@@ -1253,7 +1253,7 @@ fn build_ui(gtk_app: &adw::Application) {
         .build();
     let side_header = adw::HeaderBar::new();
     side_header.set_show_end_title_buttons(false);
-    side_header.set_title_widget(Some(&adw::WindowTitle::new("水韵", "")));
+    side_header.set_title_widget(Some(&adw::WindowTitle::new("听屿", "")));
     side_header.pack_end(&skin_btn);
     // 未登录显示“登录”，登录后只显示头像
     let login_label = adw::ButtonContent::builder().icon_name("avatar-default-symbolic").label("登录").build();
@@ -1291,7 +1291,7 @@ fn build_ui(gtk_app: &adw::Application) {
 
     let window = adw::ApplicationWindow::builder()
         .application(gtk_app)
-        .title("水韵")
+        .title("听屿")
         .default_width(1100)
         .default_height(760)
         .content(&tv)

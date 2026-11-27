@@ -1,13 +1,13 @@
 [Desktop Entry]
 Type=Application
-Name=水韵
-Name[en]=Ripple
+Name=听屿
+Name[en]=Isle
 GenericName=音乐播放器
 Comment=轻量的第三方 QQ 音乐客户端
 Exec=shuiyun
 Icon=io.github.shuiyun
 Terminal=false
 Categories=AudioVideo;Audio;Player;
-Keywords=shuiyun;ripple;qqmusic;music;音乐;水韵;
+Keywords=shuiyun;tingyu;isle;qqmusic;music;音乐;听屿;
 StartupNotify=true
 StartupWMClass=io.github.shuiyun

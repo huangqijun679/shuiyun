@@ -14,7 +14,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 已下载歌曲的索引（files/offline.json）：歌曲信息 + 「下载/水韵」里音频和歌词的 content:// 地址。
+ * 已下载歌曲的索引（files/offline.json）：歌曲信息 + 「下载/听屿」里音频和歌词的 content:// 地址。
  * 播放时优先用本地文件，没网也能听；封面另存一份到 files/covers/，离线时列表和播放页也有图。
  */
 object Offline {

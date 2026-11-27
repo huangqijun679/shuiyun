@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 听屿：月夜海上的小岛与音符。背景由 data/icons/tingyu-source-2000.jpg 裁出边框内画面后等比缩小（中间 72/108 清晰，外圈模糊填充） -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/ic_bg" />
-    <foreground android:drawable="@drawable/ic_fg" />
+    <background android:drawable="@drawable/ic_bg_solid" />
+    <foreground android:drawable="@mipmap/ic_launcher_bg" />
     <monochrome android:drawable="@drawable/ic_mono" />
 </adaptive-icon>

@@ -84,6 +84,8 @@ pub struct Playlist {
     pub id: u64,
     pub name: String,
     pub count: u64,
+    /// 歌单封面（https），可能为空
+    pub pic: String,
 }
 
 const EXPIRED: &str = "未登录或登录已过期";
@@ -158,6 +160,10 @@ pub struct Api {
     agent: ureq::Agent,
     pub session: Mutex<Session>,
     guid: String,
+}
+
+fn https(u: &str) -> String {
+    u.strip_prefix("http://").map(|r| format!("https://{r}")).unwrap_or_else(|| u.to_string())
 }
 
 fn now_ms() -> u128 {
@@ -551,6 +557,7 @@ impl Api {
                         id: p["tid"].as_u64().unwrap_or(0),
                         name: p["dirName"].as_str().unwrap_or("").to_string(),
                         count: p["songNum"].as_u64().unwrap_or(0),
+                        pic: https(p["picUrl"].as_str().or(p["bigpicUrl"].as_str()).unwrap_or("")),
                     })
                     .collect());
             }
@@ -569,6 +576,7 @@ impl Api {
                 id: p["tid"].as_u64().unwrap_or(0),
                 name: p["diss_name"].as_str().unwrap_or("").to_string(),
                 count: p["song_cnt"].as_u64().unwrap_or(0),
+                pic: https(p["diss_cover"].as_str().unwrap_or("")),
             })
             .filter(|p| p.id != 0)
             .collect())

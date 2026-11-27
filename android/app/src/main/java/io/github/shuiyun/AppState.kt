@@ -14,7 +14,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-enum class Tab(val label: String) { Home("推荐"), Search("搜索"), Library("资料库") }
+enum class Tab(val label: String) { Home("现在就听"), Library("歌单"), Search("搜索") }
 
 /// 任何播放器都能放的格式；服务器给的加密格式（mflac/mgg/mmp4）不在里面。
 private val PLAYABLE = setOf("flac", "mp3", "m4a", "ogg", "wav")
@@ -50,6 +50,7 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
     var playlistSongs by mutableStateOf<List<Song>>(emptyList())
     var loadingList by mutableStateOf(false)
     var showDownloads by mutableStateOf(false)
+    var showRecent by mutableStateOf(false)
 
     fun say(msg: String) { toast = msg }
 
@@ -62,7 +63,7 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
         loggedIn = s.optBoolean("logged_in")
         uin = s.optLong("uin")
         if (loggedIn) {
-            avatar = runCatching { Core.req("avatar") as String }.getOrNull()
+            avatar = runCatching { Core.req("avatar") as String }.getOrNull()?.takeUnless { Images.isBlank(it) }
             loadGuess(); loadPlaylists()
         } else {
             avatar = null; guess = emptyList(); playlists = emptyList()
@@ -96,7 +97,7 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
     fun loadPlaylists() = scope.launch {
         runCatching {
             val a = Core.req("playlists") as JSONArray
-            List(a.length()) { a.getJSONObject(it).let { p -> Playlist(p.getLong("id"), p.getString("name"), p.optInt("count")) } }
+            List(a.length()) { a.getJSONObject(it).let { p -> Playlist(p.getLong("id"), p.getString("name"), p.optInt("count"), p.optString("pic")) } }
         }.onSuccess { playlists = it }.onFailure { say(it.message ?: "歌单加载失败") }
     }
 
@@ -111,7 +112,7 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
         }
     }
 
-    /** Rust 下载到缓存目录（加密格式会在 Rust 里解密），再通过 MediaStore 放进「下载/水韵」，无需存储权限。 */
+    /** Rust 下载到缓存目录（加密格式会在 Rust 里解密），再通过 MediaStore 放进「下载/听屿」，无需存储权限。 */
     fun download(song: Song, quality: String) {
         sheet = null
         if (!loggedIn) { sheet = Sheet.Login; return }
@@ -138,8 +139,8 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
             }.onSuccess { (fmt, decrypted, note) ->
                 val up = fmt.uppercase()
                 say(when {
-                    decrypted -> "已下载《${song.name}》· $up（已解密），在「下载/水韵」"
-                    PLAYABLE.contains(fmt) -> "已下载《${song.name}》· $up，在「下载/水韵」"
+                    decrypted -> "已下载《${song.name}》· $up（已解密），在「下载/听屿」"
+                    PLAYABLE.contains(fmt) -> "已下载《${song.name}》· $up，在「下载/听屿」"
                     note.isNotEmpty() -> "已下载《${song.name}》· 加密 $up，解密失败：$note"
                     else -> "已下载《${song.name}》· 加密 $up，需官方客户端播放"
                 })
@@ -152,7 +153,7 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
         val v = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, f.name)
             put(MediaStore.MediaColumns.MIME_TYPE, mime(f.extension))
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/水韵")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/听屿")
         }
         val uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: error("无法写入下载目录")
         cr.openOutputStream(uri)!!.use { out -> f.inputStream().use { it.copyTo(out) } }
@@ -177,7 +178,7 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
                 val v = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, "shuiyun-login-${System.currentTimeMillis()}.${if (png) "png" else "jpg"}")
                     put(MediaStore.MediaColumns.MIME_TYPE, if (png) "image/png" else "image/jpeg")
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/水韵")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/听屿")
                 }
                 val cr = ctx.contentResolver
                 val uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)!!

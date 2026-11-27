@@ -1,8 +1,14 @@
-<!-- 系统主题图标（Android 13+ 单色）：只用水滴轮廓，音符挖空 -->
+<!-- 主题图标（单色）：月亮 + 小岛 + 音符，坐标同 data/icons/isle_adaptive.svg（2400 画布，原点偏移 200） -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <group android:translateX="15.6" android:translateY="16.5" android:scaleX="0.15" android:scaleY="0.15">
-        <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
-            android:pathData="M256,70C256,70 136,214 136,290A120,120 0,0 0,376 290C376,214 256,70 256,70Z M276,170v104a40,34 0,1 1,-24 -31v-73z M276,170c22,6 52,22 52,56c-12,-14 -30,-20 -52,-22z"/>
+    android:width="108dp" android:height="108dp" android:viewportWidth="2400" android:viewportHeight="2400">
+    <group android:translateX="200" android:translateY="200">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M640,560m-190,0a190,190 0,1 1,380 0a190,190 0,1 1,-380 0"/>
+        <path android:fillColor="#FFFFFFFF" android:pathData="M940,1352C1040,1250 1150,1196 1260,1186C1380,1176 1520,1240 1640,1352Z"/>
+        <path android:fillColor="#FFFFFFFF" android:pathData="M1348,520H1392V1124H1348Z"/>
+        <path android:fillColor="#FFFFFFFF" android:pathData="M1392,520C1418,612 1520,664 1606,742C1690,818 1712,902 1668,992C1676,904 1636,838 1560,800C1500,770 1440,758 1392,756Z"/>
+        <group android:rotation="-22" android:pivotX="1254" android:pivotY="1108">
+            <path android:fillColor="#FFFFFFFF" android:pathData="M1108,1108a146,106 0,1 0,292 0a146,106 0,1 0,-292 0"/>
+        </group>
+        <path android:strokeColor="#99FFFFFF" android:strokeWidth="24" android:strokeLineCap="round" android:pathData="M520,1420H760M560,1500H720M1000,1420H1580"/>
     </group>
 </vector>

@@ -2,7 +2,11 @@ package io.github.shuiyun
 
 import android.os.Build
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -15,6 +19,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -46,14 +51,13 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import kotlinx.coroutines.delay
 
 private val White = Color.White
-private val GlassTint = Color(0x14FFFFFF)
 
 private fun fmt(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     return "%d:%02d".format(s / 60, s % 60)
 }
 
-/** 全屏播放页：模糊封面做背景，按钮和进度都是液态玻璃。下拉关闭。 */
+/** 全屏播放页：封面主色 + 大幅模糊封面缓慢漂移做背景；纯图标按钮；点封面看歌词，下拉关闭。 */
 @Composable
 fun NowPlaying(s: AppState, backdrop: LayerBackdrop) {
     val song = Playback.current ?: return
@@ -62,8 +66,8 @@ fun NowPlaying(s: AppState, backdrop: LayerBackdrop) {
     var dur by remember { mutableLongStateOf(0L) }
     var dragY by remember { mutableFloatStateOf(0f) }
     val playing = Playback.playing
+    val tone = rememberTone(song.cover(500), Color(0xFF1C2E6B))
 
-    // 只在播放页可见、正在播放时每 250ms 读一次进度；暂停时不轮询
     LaunchedEffect(song, playing) {
         while (true) {
             pos = Playback.player.currentPosition
@@ -73,23 +77,29 @@ fun NowPlaying(s: AppState, backdrop: LayerBackdrop) {
         }
     }
 
+    // 背景缓慢旋转漂移（只在播放时动），模糊只算一次，外层旋转只做合成
+    val drift = rememberInfiniteTransition(label = "drift")
+    val angle by drift.animateFloat(0f, 360f, infiniteRepeatable(tween(90_000, easing = LinearEasing)), label = "angle")
+    val still = remember { mutableFloatStateOf(0f) }
+    if (playing) still.floatValue = angle
+
     Box(
         Modifier.fillMaxSize()
             .graphicsLayer { translationY = dragY.coerceAtLeast(0f) }
             .clip(RoundedCornerShape(if (dragY > 0) 36.dp else 0.dp))
-            .background(Color.Black)
+            .background(tone)
     ) {
-        // 背景：被玻璃折射的那一层
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
-            val bg = Modifier.fillMaxSize().graphicsLayer { scaleX = 1.6f; scaleY = 1.6f; alpha = .9f }
-            NetImage(song.cover(300), if (Build.VERSION.SDK_INT >= 31) bg.blur(70.dp) else bg)
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x33000000), Color(0x99000000)))))
+            Box(Modifier.fillMaxSize().graphicsLayer { rotationZ = still.floatValue; scaleX = 2.2f; scaleY = 2.2f }) {
+                val bg = Modifier.fillMaxSize().graphicsLayer { alpha = .85f }
+                NetImage(song.cover(300), if (Build.VERSION.SDK_INT >= 31) bg.blur(90.dp) else bg, tone)
+            }
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(tone.copy(alpha = .25f), Color.Black.copy(alpha = .45f)))))
         }
 
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 26.dp)) {
-            // 抓手：点击或下拉关闭
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 28.dp)) {
             Box(
-                Modifier.fillMaxWidth().height(36.dp)
+                Modifier.fillMaxWidth().height(34.dp)
                     .pointerInput(Unit) {
                         detectVerticalDragGestures(
                             onDragEnd = { if (dragY > 220f) s.showNow = false; dragY = 0f },
@@ -98,88 +108,116 @@ fun NowPlaying(s: AppState, backdrop: LayerBackdrop) {
                     }
                     .clickable(remember { MutableInteractionSource() }, null) { s.showNow = false },
                 contentAlignment = Alignment.Center,
-            ) { Box(Modifier.size(42.dp, 5.dp).clip(Capsule).background(White.copy(alpha = .45f))) }
+            ) { Box(Modifier.size(38.dp, 5.dp).clip(Capsule).background(White.copy(alpha = .4f))) }
 
             AnimatedContent(lyricsMode, Modifier.weight(1f), label = "mode",
-                transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(200)) }) { lyr ->
-                if (lyr) Lyrics(pos) { Playback.player.seekTo(it); pos = it }
+                transitionSpec = { fadeIn(tween(320)) togetherWith fadeOut(tween(200)) }) { lyr ->
+                if (lyr) Column(Modifier.fillMaxSize()) {
+                    // 歌词模式：顶部小封面 + 歌名，点一下回到封面
+                    Row(Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .clickable { lyricsMode = false }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        NetImage(song.cover(150), Modifier.size(56.dp).shadow(10.dp, RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp)), tone)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(song.name, color = White, style = Type.Headline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.singer, color = White.copy(alpha = .6f), style = Type.Body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Box(Modifier.weight(1f)) { Lyrics(pos) { Playback.player.seekTo(it); pos = it } }
+                }
                 else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    val scale by animateFloatAsState(if (playing) 1f else .82f, spring(.6f, 200f), label = "cover")
+                    val scale by animateFloatAsState(if (playing) 1f else .8f, spring(.62f, 180f), label = "cover")
                     NetImage(
                         song.cover(500),
                         Modifier.fillMaxWidth().aspectRatio(1f)
                             .graphicsLayer { scaleX = scale; scaleY = scale }
-                            .shadow(30.dp, RoundedCornerShape(14.dp))
-                            .clip(RoundedCornerShape(14.dp))
+                            .shadow(if (playing) 40.dp else 16.dp, RoundedCornerShape(12.dp), ambientColor = Color.Black, spotColor = Color.Black)
+                            .clip(RoundedCornerShape(12.dp))
                             .pointerInput(song) {
-                                // 左右滑封面切歌
                                 var dx = 0f
                                 detectHorizontalDragGestures(onDragEnd = {
                                     if (dx < -120) Playback.next() else if (dx > 120) Playback.prev(); dx = 0f
                                 }) { _, d -> dx += d }
-                            },
+                            }
+                            .pointerInput(song) { detectTapGestures { lyricsMode = true } },
+                        tone,
                     )
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.height(22.dp))
+            if (!lyricsMode) Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(song.name, color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(song.singer, color = White.copy(alpha = .65f), fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.name, color = White, style = Type.Title.copy(fontSize = 21.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.singer, Modifier.padding(top = 2.dp), color = White.copy(alpha = .62f), style = Type.Body.copy(fontSize = 18.sp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Box {
-                    GlassButton(Ic.Download, backdrop, 44.dp, 22.dp, GlassTint, White) { s.sheet = Sheet.Quality(song) }
-                    if (Offline.has(song)) DoneBadge(Modifier.align(Alignment.BottomEnd), 15.dp)
+                Box(Modifier.size(34.dp).clip(Capsule).background(White.copy(alpha = .16f)).clickable { s.sheet = Sheet.Quality(song) },
+                    contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.Icon(Ic.More, "下载", Modifier.size(20.dp), tint = White)
+                    if (Offline.has(song)) DoneBadge(Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp), 14.dp)
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
-            Progress(pos, dur, backdrop) { Playback.player.seekTo(it); pos = it }
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                Text(fmt(pos), color = White.copy(alpha = .55f), fontSize = 12.sp)
+            Spacer(Modifier.height(18.dp))
+            Progress(pos, dur) { Playback.player.seekTo(it); pos = it }
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                Text(fmt(pos), color = White.copy(alpha = .5f), style = Type.Caption.copy(fontWeight = FontWeight.Medium))
                 Spacer(Modifier.weight(1f))
-                Text("-" + fmt(dur - pos), color = White.copy(alpha = .55f), fontSize = 12.sp)
+                Text("-" + fmt(dur - pos), color = White.copy(alpha = .5f), style = Type.Caption.copy(fontWeight = FontWeight.Medium))
             }
 
-            Row(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly,
+            Row(Modifier.fillMaxWidth().padding(vertical = 22.dp), horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically) {
-                GlassButton(Ic.Prev, backdrop, 64.dp, 32.dp, GlassTint, White) { Playback.prev() }
-                GlassButton(if (playing) Ic.Pause else Ic.Play, backdrop, 86.dp, 42.dp, GlassTint, White) { Playback.toggle() }
-                GlassButton(Ic.Next, backdrop, 64.dp, 32.dp, GlassTint, White) { Playback.next() }
+                Glyph(Ic.Prev, 44.dp, 72.dp) { Playback.prev() }
+                Glyph(if (playing) Ic.Pause else Ic.Play, 60.dp, 92.dp) { Playback.toggle() }
+                Glyph(Ic.Next, 44.dp, 72.dp) { Playback.next() }
             }
 
-            // 歌词 | 第几首/共几首（居中）| 播放顺序；收起播放页用顶部把手或下滑
-            Box(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+            Box(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
                 Box(Modifier.align(Alignment.CenterStart)) {
-                    GlassButton(Ic.Lyrics, backdrop, 44.dp, 22.dp, if (lyricsMode) Color(0x40FFFFFF) else GlassTint, White) { lyricsMode = !lyricsMode }
+                    Glyph(Ic.Lyrics, 24.dp, 44.dp, if (lyricsMode) White else White.copy(alpha = .6f),
+                        if (lyricsMode) White.copy(alpha = .18f) else Color.Transparent) { lyricsMode = !lyricsMode }
                 }
                 Text("${Playback.index + 1} / ${Playback.queue.size}", Modifier.align(Alignment.Center),
-                    color = White.copy(alpha = .5f), fontSize = 13.sp)
+                    color = White.copy(alpha = .45f), style = Type.Caption.copy(fontWeight = FontWeight.Medium))
                 val modeIcon = when (Playback.mode) {
                     Playback.Mode.Loop -> Ic.Repeat
                     Playback.Mode.One -> Ic.RepeatOne
                     Playback.Mode.Shuffle -> Ic.Shuffle
                 }
                 Box(Modifier.align(Alignment.CenterEnd)) {
-                    GlassButton(modeIcon, backdrop, 44.dp, 22.dp, GlassTint, White) { Playback.cycleMode() }
+                    Glyph(modeIcon, 24.dp, 44.dp, White.copy(alpha = .6f)) { Playback.cycleMode() }
                 }
             }
         }
     }
 }
 
-/** 玻璃进度条：拖动时变粗。 */
+/** 纯图标按钮（Apple Music 的播放控件）：按下时出现一圈淡白底并缩小 */
 @Composable
-private fun Progress(pos: Long, dur: Long, backdrop: LayerBackdrop, seek: (Long) -> Unit) {
+private fun Glyph(icon: androidx.compose.ui.graphics.vector.ImageVector, iconSize: androidx.compose.ui.unit.Dp, touch: androidx.compose.ui.unit.Dp,
+                  tint: Color = White, base: Color = Color.Transparent, onClick: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val k by animateFloatAsState(if (pressed) .86f else 1f, spring(.5f, 700f), label = "g")
+    val bgA by animateFloatAsState(if (pressed) .16f else 0f, tween(120), label = "gb")
+    Box(Modifier.size(touch).graphicsLayer { scaleX = k; scaleY = k }.clip(Capsule)
+        .background(base).background(White.copy(alpha = bgA)).clickable(src, null, onClick = onClick),
+        contentAlignment = Alignment.Center) {
+        androidx.compose.material3.Icon(icon, null, Modifier.size(iconSize), tint = tint)
+    }
+}
+
+/** 细进度条：平时 4dp，拖动时变粗并跟手。 */
+@Composable
+private fun Progress(pos: Long, dur: Long, seek: (Long) -> Unit) {
     var dragging by remember { mutableStateOf<Float?>(null) }
-    val h by animateFloatAsState(if (dragging != null) 14f else 7f, spring(.6f, 500f), label = "bar")
+    val h by animateFloatAsState(if (dragging != null) 11f else 4f, spring(.6f, 500f), label = "bar")
     val frac = dragging ?: if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f
     Box(
-        Modifier.fillMaxWidth().height(28.dp)
-            .pointerInput(dur) {
-                detectTapGestures { o -> seek((o.x / size.width * dur).toLong()) }
-            }
+        Modifier.fillMaxWidth().height(24.dp)
+            .pointerInput(dur) { detectTapGestures { o -> seek((o.x / size.width * dur).toLong()) } }
             .pointerInput(dur) {
                 detectHorizontalDragGestures(
                     onDragStart = { o: Offset -> dragging = (o.x / size.width).coerceIn(0f, 1f) },
@@ -189,8 +227,8 @@ private fun Progress(pos: Long, dur: Long, backdrop: LayerBackdrop, seek: (Long)
             },
         contentAlignment = Alignment.CenterStart,
     ) {
-        Box(Modifier.fillMaxWidth().height(h.dp).glass(backdrop, Capsule, GlassTint, refraction = 4.dp, amount = 8.dp)) {
-            Box(Modifier.fillMaxHeight().fillMaxWidth(frac).clip(Capsule).background(White.copy(alpha = .88f)))
+        Box(Modifier.fillMaxWidth().height(h.dp).clip(Capsule).background(White.copy(alpha = .22f))) {
+            Box(Modifier.fillMaxHeight().fillMaxWidth(frac).background(White.copy(alpha = if (dragging != null) 1f else .82f)))
         }
     }
 }
@@ -237,8 +275,9 @@ private fun Lyrics(pos: Long, seek: (Long) -> Unit) {
                 line.text,
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { seek(line.ms) }
                     .graphicsLayer { this.alpha = alpha; scaleX = scale; scaleY = scale; transformOrigin = TransformOrigin(0f, .5f) }
+                    .then(if (Build.VERSION.SDK_INT >= 31 && d >= 2 && !dragged) Modifier.blur(1.5.dp) else Modifier)
                     .padding(vertical = 10.dp, horizontal = 4.dp),
-                color = White, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 34.sp,
+                color = White, fontSize = 28.sp, fontWeight = FontWeight.Bold, lineHeight = 35.sp, letterSpacing = (-0.4).sp,
             )
         }
     }

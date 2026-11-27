@@ -68,7 +68,7 @@ fn dispatch(op: &str, a: Value) -> Result<Value> {
         "playlists" => json!(api
             .user_playlists()?
             .iter()
-            .map(|p| json!({"id": p.id, "name": p.name, "count": p.count}))
+            .map(|p| json!({"id": p.id, "name": p.name, "count": p.count, "pic": p.pic}))
             .collect::<Vec<_>>()),
         "playlist" => json!(api.playlist_songs(a["id"].as_u64().unwrap_or(0))?),
         "guess" => json!(api.guess_you_like()?),

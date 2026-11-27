@@ -1,8 +1,10 @@
 package io.github.shuiyun
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -11,8 +13,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -25,81 +29,113 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.Backdrop
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 private val BottomInset = 190.dp
+private val Side = 20.dp
 
+/** 按下时轻微缩小，松手回弹（iOS 卡片的按压手感） */
 @Composable
-fun Header(s: AppState, title: String, back: (() -> Unit)? = null) {
-    val p = LocalPal.current
-    Row(
-        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (back != null) {
-            Icon(Ic.Back, "返回", Modifier.size(40.dp).clip(Capsule).clickable(onClick = back).padding(8.dp), tint = p.accent)
-            Spacer(Modifier.width(4.dp))
-        }
-        Text(
-            title, Modifier.weight(1f), color = p.text, fontSize = if (back != null) 26.sp else 34.sp,
-            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        Box(
-            Modifier.size(40.dp).clip(Capsule).background(p.fill)
-                .clickable { s.sheet = if (s.loggedIn) Sheet.Account else Sheet.Login },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (s.avatar != null) NetImage(s.avatar, Modifier.fillMaxSize())
-            else Icon(Ic.Person, "登录", Modifier.size(22.dp), tint = p.sub)
-        }
-    }
+fun Modifier.pressable(onClick: () -> Unit): Modifier {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val k by animateFloatAsState(if (pressed) .96f else 1f, spring(.6f, 600f), label = "press")
+    return graphicsLayer { scaleX = k; scaleY = k }.clickable(src, null, onClick = onClick)
 }
 
+/** 大标题：可选的小号日期/说明在上方，右侧是头像。 */
 @Composable
-fun SongRow(song: Song, active: Boolean, onDownload: () -> Unit, onClick: () -> Unit) {
+fun Header(s: AppState, title: String, caption: String? = null, back: (() -> Unit)? = null) {
     val p = LocalPal.current
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        NetImage(song.cover(90), Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)))
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(song.name, color = if (active) p.accent else p.text, fontSize = 16.sp, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (song.payPlay) {
-                    Text("VIP", Modifier.padding(end = 6.dp).clip(RoundedCornerShape(4.dp)).background(p.accent.copy(alpha = .15f))
-                        .padding(horizontal = 4.dp), color = p.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                }
-                Text(listOf(song.singer, song.album).filter { it.isNotEmpty() }.joinToString(" · "), color = p.sub,
-                    fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(start = Side, end = 16.dp, top = 14.dp, bottom = 10.dp)) {
+        if (back != null) {
+            Row(Modifier.clip(Capsule).clickable(onClick = back).padding(end = 10.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Ic.Back, null, Modifier.size(22.dp), tint = p.accent)
+                Spacer(Modifier.width(4.dp))
+                Text("返回", color = p.accent, style = Type.Body)
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+        Row(verticalAlignment = Alignment.Bottom) {
+            Column(Modifier.weight(1f)) {
+                if (caption != null) Text(caption, color = p.sub, style = Type.Caption)
+                Text(title, color = p.text, style = Type.Large, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (back == null) Box(
+                Modifier.padding(bottom = 4.dp).size(36.dp).clip(Capsule)
+                    .background(Brush.linearGradient(listOf(Color(0xFF8E9BB5), Color(0xFF5A6684))))
+                    .clickable { s.sheet = if (s.loggedIn) Sheet.Account else Sheet.Login },
+                contentAlignment = Alignment.Center,
+            ) {
+                // QQ 给的头像常是空白图，所以人形图标垫在下面、头像盖在上面
+                Icon(Ic.Person, "账号", Modifier.size(22.dp), tint = Color.White)
+                if (s.avatar != null) NetImage(s.avatar, Modifier.fillMaxSize(), Color.Transparent)
             }
         }
-        Box(Modifier.size(44.dp).clip(Capsule).clickable(onClick = onDownload), contentAlignment = Alignment.Center) {
-            Icon(Ic.Download, "下载", Modifier.size(22.dp), tint = p.sub)
-            if (Offline.has(song)) DoneBadge(Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 8.dp))
+    }
+}
+
+/** 分区标题：标题 + 右侧的小操作（文字或图标） */
+@Composable
+fun SectionTitle(title: String, action: String? = null, icon: ImageVector? = null, onAction: (() -> Unit)? = null) {
+    val p = LocalPal.current
+    Row(Modifier.fillMaxWidth().padding(start = Side, end = 10.dp, top = 26.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), color = p.text, style = Type.Title)
+        if (onAction != null) Row(Modifier.clip(Capsule).clickable(onClick = onAction).padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) Icon(icon, null, Modifier.size(17.dp), tint = p.accent)
+            if (action != null) Text(action, Modifier.padding(start = if (icon != null) 4.dp else 0.dp), color = p.accent, style = Type.Body)
         }
     }
 }
 
-/** 下载图标右下角的小勾：已下载 */
 @Composable
-fun DoneBadge(modifier: Modifier, size: androidx.compose.ui.unit.Dp = 13.dp) {
+fun SongRow(song: Song, active: Boolean, onMore: () -> Unit, onClick: () -> Unit) {
+    val p = LocalPal.current
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = Side, end = 6.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        NetImage(song.cover(150), Modifier.size(50.dp).clip(RoundedCornerShape(8.dp)), p.card)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(song.name, color = if (active) p.accent else p.text, style = Type.Body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (Offline.has(song)) Icon(Ic.Downloaded, "已下载", Modifier.padding(end = 4.dp).size(13.dp), tint = p.sub)
+                if (song.payPlay) Text("VIP", Modifier.padding(end = 5.dp).clip(RoundedCornerShape(3.dp)).background(p.fill)
+                    .padding(horizontal = 3.dp), color = p.sub, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text(song.singer, color = p.sub, style = Type.Sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Icon(Ic.More, "更多", Modifier.size(44.dp).clip(Capsule).clickable(onClick = onMore).padding(12.dp), tint = p.sub)
+    }
+}
+
+/** 下载图标右下角的小勾：已下载（播放页用） */
+@Composable
+fun DoneBadge(modifier: Modifier, size: Dp = 13.dp) {
     val p = LocalPal.current
     Box(modifier.size(size).clip(Capsule).background(p.accent), contentAlignment = Alignment.Center) {
         Icon(Ic.Check, "已下载", Modifier.size(size * 0.72f), tint = Color.White)
@@ -113,8 +149,8 @@ fun SongList(s: AppState, songs: List<Song>, top: @Composable () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = BottomInset)) {
         item { top() }
         itemsIndexed(songs, key = { i, so -> "$i${so.mid}" }) { i, song ->
-            SongRow(song, song == current, onDownload = { s.sheet = Sheet.Quality(song) }) { Playback.playList(songs, i) }
-            Box(Modifier.padding(start = 86.dp).fillMaxWidth().height(0.5.dp).background(p.line))
+            SongRow(song, song == current, onMore = { s.sheet = Sheet.Quality(song) }) { Playback.playList(songs, i) }
+            Box(Modifier.padding(start = 84.dp).fillMaxWidth().height(0.5.dp).background(p.line))
         }
     }
 }
@@ -122,32 +158,101 @@ fun SongList(s: AppState, songs: List<Song>, top: @Composable () -> Unit) {
 @Composable
 fun LoginHint(s: AppState, text: String) {
     val p = LocalPal.current
-    Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(text, color = p.sub, fontSize = 15.sp)
+    Column(
+        Modifier.padding(horizontal = Side, vertical = 8.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(p.card)
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("登录 QQ 音乐", color = p.text, style = Type.Headline)
+        Text(text, Modifier.padding(top = 4.dp), color = p.sub, style = Type.Sub)
         Spacer(Modifier.height(16.dp))
-        Text("登录", Modifier.clip(Capsule).background(p.accent).clickable { s.sheet = Sheet.Login }
-            .padding(horizontal = 32.dp, vertical = 12.dp), color = Color.White, fontWeight = FontWeight.SemiBold)
+        Text("扫码登录", Modifier.pressable { s.sheet = Sheet.Login }.clip(Capsule).background(p.accent)
+            .padding(horizontal = 28.dp, vertical = 11.dp), color = Color.White, style = Type.Headline)
     }
 }
 
 @Composable
 fun Loading() = Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
-    CircularProgressIndicator(Modifier.size(28.dp), color = LocalPal.current.sub, strokeWidth = 2.5.dp)
+    CircularProgressIndicator(Modifier.size(26.dp), color = LocalPal.current.sub, strokeWidth = 2.dp)
+}
+
+private val weekdays = listOf("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+private fun today(): String = LocalDate.now().let { "${it.monthValue}月${it.dayOfMonth}日 ${weekdays[it.dayOfWeek.value - 1]}" }
+
+/** 封面主色（异步取，取到前用占位色），切换时渐变过渡 */
+@Composable
+fun rememberTone(url: String?, fallback: Color): Color {
+    var c by remember(url) { mutableStateOf<Color?>(null) }
+    LaunchedEffect(url) { if (url != null) c = Images.tone(url) }
+    val a by animateColorAsState(c ?: fallback, tween(600), label = "tone")
+    return a
+}
+
+/** 首页大卡片：第一首的封面铺满，底部用封面主色渐隐，右下角播放 */
+@Composable
+fun HeroCard(songs: List<Song>) {
+    val first = songs.firstOrNull() ?: return
+    val tone = rememberTone(first.cover(500), Color(0xFF1C2E6B))
+    Box(
+        Modifier.padding(horizontal = Side).fillMaxWidth().aspectRatio(0.92f)
+            .shadow(24.dp, RoundedCornerShape(26.dp), ambientColor = tone, spotColor = tone)
+            .clip(RoundedCornerShape(26.dp)).background(tone)
+            .pressable { Playback.playList(songs, 0) },
+    ) {
+        NetImage(first.cover(500), Modifier.fillMaxWidth().aspectRatio(1f), tone)
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to Color.Transparent, .42f to Color.Transparent, .78f to tone, 1f to tone)))
+        Column(Modifier.align(Alignment.BottomStart).padding(start = 22.dp, end = 86.dp, bottom = 22.dp)) {
+            Text("为你推荐", color = Color.White.copy(alpha = .75f), style = Type.Caption)
+            Text("今日电台", Modifier.padding(top = 2.dp), color = Color.White, style = Type.Large.copy(fontSize = 30.sp))
+            Text("${first.name} · ${first.singer} 等 ${songs.size} 首", Modifier.padding(top = 4.dp),
+                color = Color.White.copy(alpha = .8f), style = Type.Sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Box(Modifier.align(Alignment.BottomEnd).padding(20.dp).size(52.dp).clip(Capsule).background(Color.White),
+            contentAlignment = Alignment.Center) {
+            Icon(Ic.Play, "播放", Modifier.size(26.dp), tint = tone)
+        }
+    }
+}
+
+/** 横向封面卡片列表（猜你喜欢 / 最近播放 / 已下载） */
+@Composable
+fun CoverRow(songs: List<Song>, size: Dp = 148.dp) {
+    val p = LocalPal.current
+    LazyRow(contentPadding = PaddingValues(horizontal = Side), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        itemsIndexed(songs, key = { i, so -> "$i${so.mid}" }) { i, song ->
+            Column(Modifier.width(size).pressable { Playback.playList(songs, i) }) {
+                Box {
+                    NetImage(song.cover(300), Modifier.size(size).shadow(6.dp, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)), p.card)
+                    if (Offline.has(song)) Icon(Ic.Downloaded, null, Modifier.align(Alignment.BottomEnd).padding(8.dp).size(16.dp)
+                        .clip(Capsule).background(Color.Black.copy(alpha = .35f)), tint = Color.White)
+                }
+                Text(song.name, Modifier.padding(top = 8.dp), color = p.text, style = Type.Body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(song.singer, color = p.sub, style = Type.Sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
 }
 
 @Composable
 fun HomeScreen(s: AppState) {
-    val p = LocalPal.current
-    SongList(s, s.guess) {
-        Header(s, "推荐")
-        if (!s.loggedIn) LoginHint(s, "QQ 音乐需要登录后才能播放")
-        else Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("猜你喜欢", Modifier.weight(1f), color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            if (s.guess.isNotEmpty()) Text("全部播放", Modifier.clip(Capsule).clickable { Playback.playList(s.guess, 0) }
-                .padding(10.dp), color = p.accent, fontSize = 15.sp)
-            Text("换一批", Modifier.clip(Capsule).clickable { s.loadGuess() }.padding(10.dp), color = p.accent, fontSize = 15.sp)
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = BottomInset)) {
+        item { Header(s, "现在就听", caption = today()) }
+        if (!s.loggedIn) item { LoginHint(s, "登录后为你推荐每日歌曲") }
+        if (s.guessLoading && s.guess.isEmpty()) item { Loading() }
+        if (s.guess.isNotEmpty()) {
+            item { HeroCard(s.guess) }
+            item { SectionTitle("猜你喜欢", "换一批", Ic.Refresh) { s.loadGuess() } }
+            item { CoverRow(s.guess.drop(1)) }
         }
-        if (s.guessLoading) Loading()
+        if (Recent.songs.isNotEmpty()) {
+            item { SectionTitle("最近播放", "全部") { s.tab = Tab.Library; s.showRecent = true } }
+            item { CoverRow(Recent.songs.take(15), 128.dp) }
+        }
+        if (Offline.songs.isNotEmpty()) {
+            item { SectionTitle("已下载", "全部") { s.tab = Tab.Library; s.showDownloads = true } }
+            item { CoverRow(Offline.songs.take(15), 128.dp) }
+        }
     }
 }
 
@@ -158,24 +263,73 @@ fun SearchScreen(s: AppState) {
     SongList(s, s.results) {
         Header(s, "搜索")
         Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().height(44.dp)
-                .clip(RoundedCornerShape(12.dp)).background(p.fill).padding(horizontal = 12.dp),
+            Modifier.padding(horizontal = 16.dp, vertical = 2.dp).fillMaxWidth().height(40.dp)
+                .clip(RoundedCornerShape(12.dp)).background(p.fill).padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Ic.Search, null, Modifier.size(20.dp), tint = p.sub)
-            Spacer(Modifier.width(8.dp))
+            Icon(Ic.Search, null, Modifier.size(19.dp), tint = p.sub)
+            Spacer(Modifier.width(6.dp))
             Box(Modifier.weight(1f)) {
-                if (s.query.isEmpty()) Text("歌曲、歌手、专辑", color = p.sub, fontSize = 16.sp)
+                if (s.query.isEmpty()) Text("歌曲、歌手、专辑", color = p.sub, style = Type.Body)
                 BasicTextField(
                     s.query, { s.query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    textStyle = TextStyle(color = p.text, fontSize = 16.sp), cursorBrush = SolidColor(p.accent),
+                    textStyle = Type.Body.copy(color = p.text), cursorBrush = SolidColor(p.accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); s.search() }),
                 )
             }
+            if (s.query.isNotEmpty()) Icon(Ic.Close, "清除", Modifier.size(28.dp).clip(Capsule).clickable { s.query = "" }.padding(6.dp), tint = p.sub)
         }
         if (s.searching) Loading()
+        else if (s.results.isEmpty() && Recent.songs.isNotEmpty()) {
+            SectionTitle("最近播放")
+            CoverRow(Recent.songs.take(15), 128.dp)
+        }
     }
+}
+
+/** 歌单详情的头部：大封面、名字、播放 / 随机播放两个按钮 */
+@Composable
+fun CollectionHeader(s: AppState, title: String, sub: String, songs: List<Song>, back: () -> Unit, cover: @Composable (Modifier) -> Unit) {
+    val p = LocalPal.current
+    Header(s, "", back = back)
+    Column(Modifier.fillMaxWidth().padding(horizontal = Side), horizontalAlignment = Alignment.CenterHorizontally) {
+        cover(Modifier.size(220.dp).shadow(24.dp, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp)))
+        Text(title, Modifier.padding(top = 18.dp), color = p.text, style = Type.Title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(sub, Modifier.padding(top = 4.dp), color = p.sub, style = Type.Sub)
+        if (songs.isNotEmpty()) Row(Modifier.padding(top = 18.dp, bottom = 10.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PillButton(Ic.Play, "播放", Modifier.weight(1f)) { Playback.playList(songs, 0) }
+            PillButton(Ic.Shuffle, "随机播放", Modifier.weight(1f)) {
+                if (Playback.mode != Playback.Mode.Shuffle) { while (Playback.mode != Playback.Mode.Shuffle) Playback.cycleMode() }
+                Playback.playList(songs, songs.indices.random())
+            }
+        }
+    }
+}
+
+@Composable
+fun PillButton(icon: ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
+    val p = LocalPal.current
+    Row(modifier.pressable(onClick).height(48.dp).clip(RoundedCornerShape(14.dp)).background(p.card),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(20.dp), tint = p.accent)
+        Spacer(Modifier.width(6.dp))
+        Text(label, color = p.accent, style = Type.Headline)
+    }
+}
+
+/** 自绘插画封面（和图标同一套画法，data/covers/ 里的 2000×2000 SVG 缩小而来） */
+@Composable
+fun ArtCover(res: Int, modifier: Modifier) {
+    Image(painterResource(res), null, modifier, contentScale = ContentScale.Crop)
+}
+
+/** QQ 的「我喜欢」用的是官方默认粉色爱心图，换成自绘的 */
+private fun Playlist.isLove() = pic.contains("cover_love") || name == "我喜欢"
+
+@Composable
+fun PlaylistCover(pl: Playlist, modifier: Modifier) {
+    if (pl.isLove()) ArtCover(R.drawable.cover_love, modifier) else NetImage(pl.pic.ifEmpty { null }, modifier, LocalPal.current.card)
 }
 
 @Composable
@@ -185,80 +339,105 @@ fun LibraryScreen(s: AppState) {
     if (s.showDownloads) {
         val list = Offline.songs
         SongList(s, list) {
-            Header(s, "已下载", back = { s.showDownloads = false })
-            if (list.isEmpty()) Text("还没有下载的歌曲。点歌曲右边的下载按钮，下载后没网也能听。",
-                Modifier.padding(horizontal = 20.dp, vertical = 12.dp), color = p.sub, fontSize = 14.sp)
-            else Text("全部播放 · ${list.size} 首（离线可听）",
-                Modifier.padding(horizontal = 12.dp).clip(Capsule).clickable { Playback.playList(list, 0) }.padding(8.dp),
-                color = p.accent, fontSize = 15.sp)
+            CollectionHeader(s, "已下载", if (list.isEmpty()) "下载后没网也能听" else "${list.size} 首 · 离线可听", list,
+                back = { s.showDownloads = false }) { ArtCover(R.drawable.cover_downloaded, it) }
+        }
+        return
+    }
+    if (s.showRecent) {
+        val list = Recent.songs
+        SongList(s, list) {
+            CollectionHeader(s, "最近播放", "${list.size} 首", list, back = { s.showRecent = false }) { ArtCover(R.drawable.cover_recent, it) }
         }
         return
     }
     if (open != null) {
         SongList(s, s.playlistSongs) {
-            Header(s, open.name, back = { s.openPlaylist = null })
-            if (s.playlistSongs.isNotEmpty()) Text("全部播放 · ${s.playlistSongs.size} 首",
-                Modifier.padding(horizontal = 12.dp).clip(Capsule).clickable { Playback.playList(s.playlistSongs, 0) }.padding(8.dp),
-                color = p.accent, fontSize = 15.sp)
+            CollectionHeader(s, open.name, "${open.count} 首", s.playlistSongs, back = { s.openPlaylist = null }) {
+                PlaylistCover(open, it)
+            }
             if (s.loadingList) Loading()
         }
         return
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = BottomInset)) {
         item {
-            Header(s, "资料库")
-            Row(Modifier.fillMaxWidth().clickable { s.showDownloads = true }.padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)).background(p.accent),
-                    contentAlignment = Alignment.Center) { Icon(Ic.Download, null, Modifier.size(26.dp), tint = Color.White) }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("已下载", color = p.text, fontSize = 16.sp)
-                    Text("${Offline.entries.size} 首 · 离线可听", color = p.sub, fontSize = 13.sp)
-                }
+            Header(s, "歌单")
+            Row(Modifier.padding(horizontal = Side).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                QuickTile(R.drawable.cover_downloaded, "已下载", "${Offline.entries.size} 首", Modifier.weight(1f)) { s.showDownloads = true }
+                QuickTile(R.drawable.cover_recent, "最近播放", "${Recent.songs.size} 首", Modifier.weight(1f)) { s.showRecent = true }
             }
-            if (!s.loggedIn) LoginHint(s, "登录后显示你的歌单")
+            if (!s.loggedIn) { Spacer(Modifier.height(16.dp)); LoginHint(s, "登录后显示你的歌单") }
+            else if (s.playlists.isNotEmpty()) SectionTitle("我的歌单")
         }
-        itemsIndexed(s.playlists, key = { _, pl -> pl.id }) { _, pl ->
-            Row(Modifier.fillMaxWidth().clickable { s.open(pl) }.padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)).background(p.accent.copy(alpha = .14f)),
-                    contentAlignment = Alignment.Center) { Icon(Ic.Queue, null, Modifier.size(26.dp), tint = p.accent) }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(pl.name, color = p.text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${pl.count} 首", color = p.sub, fontSize = 13.sp)
+        s.playlists.chunked(2).forEach { row ->
+            item(key = row.first().id) {
+                Row(Modifier.padding(horizontal = Side).padding(bottom = 18.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    row.forEach { pl ->
+                        Column(Modifier.weight(1f).pressable { s.open(pl) }) {
+                            PlaylistCover(pl, Modifier.fillMaxWidth().aspectRatio(1f).shadow(8.dp, RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(14.dp)))
+                            Text(pl.name, Modifier.padding(top = 8.dp), color = p.text, style = Type.Body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${pl.count} 首", color = p.sub, style = Type.Sub)
+                        }
+                    }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
     }
 }
 
-/** iOS 26 风格的悬浮玻璃标签栏；选中指示器用弹簧动画滑动，有一点“果冻”感。 */
+@Composable
+private fun QuickTile(cover: Int, title: String, sub: String, modifier: Modifier, onClick: () -> Unit) {
+    val p = LocalPal.current
+    Row(modifier.pressable(onClick).clip(RoundedCornerShape(18.dp)).background(p.card).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        ArtCover(cover, Modifier.size(48.dp).shadow(4.dp, RoundedCornerShape(11.dp)).clip(RoundedCornerShape(11.dp)))
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text(title, color = p.text, style = Type.Body.copy(fontWeight = FontWeight.SemiBold))
+            Text(sub, color = p.sub, style = Type.Sub)
+        }
+    }
+}
+
+/** iOS 26 风格：左边两个标签装在一个玻璃胶囊里，右边单独一个圆形玻璃搜索按钮。 */
 @Composable
 fun TabBar(s: AppState, backdrop: Backdrop) {
     val p = LocalPal.current
-    val tabs = Tab.entries
-    val pos by animateFloatAsState(s.tab.ordinal.toFloat(), spring(0.62f, 380f), label = "tab")
-    BoxWithConstraints(Modifier.fillMaxWidth().height(66.dp).glass(backdrop, Capsule, p.glass).padding(5.dp)) {
-        val w = maxWidth / tabs.size
-        Box(Modifier.offset(x = w * pos).width(w).fillMaxHeight().clip(Capsule).background(p.fill))
-        Row(Modifier.fillMaxSize()) {
-            tabs.forEach { t ->
-                val sel = t == s.tab
-                Column(
-                    Modifier.weight(1f).fillMaxHeight().clip(Capsule)
-                        .clickable(remember { MutableInteractionSource() }, null) {
-                            if (t == s.tab && t == Tab.Library) { s.openPlaylist = null; s.showDownloads = false }
-                            s.tab = t
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
-                ) {
-                    val icon = when (t) { Tab.Home -> Ic.Home; Tab.Search -> Ic.Search; Tab.Library -> Ic.Library }
-                    Icon(icon, t.label, Modifier.size(25.dp), tint = if (sel) p.accent else p.text)
-                    Text(t.label, color = if (sel) p.accent else p.text, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+    val tabs = listOf(Tab.Home, Tab.Library)
+    val sel = tabs.indexOf(s.tab)
+    val pos by animateFloatAsState(sel.coerceAtLeast(0).toFloat(), spring(0.62f, 380f), label = "tab")
+    val pillAlpha by animateFloatAsState(if (sel >= 0) 1f else 0f, tween(200), label = "pill")
+    Row(Modifier.fillMaxWidth().height(62.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().glass(backdrop, Capsule, p.glass).padding(4.dp)) {
+            val w = maxWidth / tabs.size
+            Box(Modifier.offset(x = w * pos).width(w).fillMaxHeight().graphicsLayer { alpha = pillAlpha }.clip(Capsule)
+                .background(if (p.dark) Color.White.copy(alpha = .14f) else Color.Black.copy(alpha = .07f)))
+            Row(Modifier.fillMaxSize()) {
+                tabs.forEach { t ->
+                    val on = t == s.tab
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight().clip(Capsule)
+                            .clickable(remember { MutableInteractionSource() }, null) {
+                                if (t == s.tab && t == Tab.Library) { s.openPlaylist = null; s.showDownloads = false; s.showRecent = false }
+                                s.tab = t
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(if (t == Tab.Home) Ic.Home else Ic.Library, t.label, Modifier.size(24.dp), tint = if (on) p.accent else p.text)
+                        Text(t.label, color = if (on) p.accent else p.text, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
+        }
+        val on = s.tab == Tab.Search
+        Box(Modifier.size(62.dp).glass(backdrop, Capsule, if (on) p.fill else p.glass)
+            .clickable(remember { MutableInteractionSource() }, null) { s.tab = Tab.Search },
+            contentAlignment = Alignment.Center) {
+            Icon(Ic.Search, "搜索", Modifier.size(25.dp), tint = if (on) p.accent else p.text)
         }
     }
 }
@@ -268,21 +447,21 @@ fun MiniPlayer(s: AppState, backdrop: Backdrop) {
     val p = LocalPal.current
     val song = Playback.current ?: return
     Row(
-        Modifier.fillMaxWidth().height(60.dp).glass(backdrop, Capsule, p.glass)
+        Modifier.fillMaxWidth().height(58.dp).glass(backdrop, Capsule, p.glass)
             .clickable(remember { MutableInteractionSource() }, null) { s.showNow = true }
-            .padding(start = 8.dp, end = 6.dp),
+            .padding(start = 7.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        NetImage(song.cover(90), Modifier.size(44.dp).clip(Capsule))
+        NetImage(song.cover(150), Modifier.size(44.dp).shadow(4.dp, Capsule).clip(Capsule), p.card)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(song.name, color = p.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(song.singer, color = p.sub, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(song.name, color = p.text, style = Type.Body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(song.singer, color = p.sub, style = Type.Sub.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (Playback.buffering) CircularProgressIndicator(Modifier.padding(12.dp).size(22.dp), color = p.text, strokeWidth = 2.dp)
         else Icon(if (Playback.playing) Ic.Pause else Ic.Play, "播放/暂停",
             Modifier.size(46.dp).clip(Capsule).clickable { Playback.toggle() }.padding(10.dp), tint = p.text)
-        Icon(Ic.Next, "下一首", Modifier.size(46.dp).clip(Capsule).clickable { Playback.next() }.padding(10.dp), tint = p.text)
+        Icon(Ic.Next, "下一首", Modifier.size(46.dp).clip(Capsule).clickable { Playback.next() }.padding(11.dp), tint = p.text)
     }
 }
 
@@ -294,8 +473,8 @@ fun Toast(s: AppState, backdrop: Backdrop, modifier: Modifier) {
     AnimatedVisibility(msg != null, modifier, enter = fadeIn() + slideInVertically { -it }, exit = fadeOut() + slideOutVertically { -it }) {
         var last by remember { mutableStateOf("") }
         if (msg != null) last = msg
-        Text(last, Modifier.statusBarsPadding().padding(16.dp).glass(backdrop, Capsule, p.bg.copy(alpha = .55f))
-            .padding(horizontal = 20.dp, vertical = 12.dp), color = p.text, fontSize = 14.sp)
+        Text(last, Modifier.statusBarsPadding().padding(16.dp).glass(backdrop, Capsule, p.bg.copy(alpha = .6f))
+            .padding(horizontal = 20.dp, vertical = 12.dp), color = p.text, style = Type.Sub.copy(fontSize = 14.sp))
     }
 }
 
@@ -368,7 +547,7 @@ fun AccountSheet(s: AppState) {
     }
     Text("皮肤", Modifier.padding(top = 18.dp), color = p.sub, fontSize = 13.sp)
     Skin.entries.forEach { sk -> Choice(sk.label, "", sk == s.skin) { s.chooseSkin(sk) } }
-    Text("下载的歌曲保存在 手机存储/Download/水韵", Modifier.padding(top = 14.dp), color = p.sub, fontSize = 13.sp)
+    Text("下载的歌曲保存在 手机存储/Download/听屿", Modifier.padding(top = 14.dp), color = p.sub, fontSize = 13.sp)
     Text("退出登录", Modifier.padding(top = 14.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(p.fill)
         .clickable { s.logout() }.padding(16.dp), color = Color(0xFFFF3B30), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
 }

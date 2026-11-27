@@ -93,11 +93,12 @@ fun Root(s: AppState) {
     val main = rememberLayerBackdrop()
     val now = rememberLayerBackdrop()
 
-    BackHandler(s.sheet != null || s.showNow || s.openPlaylist != null || s.showDownloads) {
+    BackHandler(s.sheet != null || s.showNow || s.openPlaylist != null || s.showDownloads || s.showRecent) {
         when {
             s.sheet != null -> s.sheet = null
             s.showNow -> s.showNow = false
             s.showDownloads -> s.showDownloads = false
+            s.showRecent -> s.showRecent = false
             else -> s.openPlaylist = null
         }
     }

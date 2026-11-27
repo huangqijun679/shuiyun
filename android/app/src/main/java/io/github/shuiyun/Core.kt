@@ -56,6 +56,6 @@ class Song(val json: JSONObject) {
     override fun hashCode() = mid.hashCode()
 }
 
-class Playlist(val id: Long, val name: String, val count: Int)
+class Playlist(val id: Long, val name: String, val count: Int, val pic: String = "")
 
 class LyricLine(val ms: Long, val text: String)

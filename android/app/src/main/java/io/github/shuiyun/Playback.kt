@@ -53,6 +53,7 @@ object Playback {
     fun init(ctx: Context) {
         if (::player.isInitialized) return
         Offline.init(ctx)
+        Recent.init(ctx)
         prefs = ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
         mode = runCatching { Mode.valueOf(prefs.getString("mode", "Loop")!!) }.getOrDefault(Mode.Loop)
         scope.launch { Offline.prune() }
@@ -150,6 +151,7 @@ object Playback {
             player.setMediaItem(MediaItem.Builder().setUri(url).setMediaId(song.mid).setMediaMetadata(meta).build())
             player.prepare()
             player.play()
+            Recent.add(song)
             lyrics = local?.let { Offline.lyrics(it) } ?: runCatching {
                 val a = Core.req("lyric", song.arg()) as JSONArray
                 List(a.length()) { a.getJSONArray(it).let { l -> LyricLine(l.getLong(0), l.getString(1)) } }
