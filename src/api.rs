@@ -86,17 +86,71 @@ pub struct Playlist {
     pub count: u64,
 }
 
+const EXPIRED: &str = "未登录或登录已过期";
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Session {
     pub uin: u64,
     pub musickey: String,
     /// 1 = 微信, 2 = QQ
     pub login_type: u8,
+    // ---- 续期用（扫码登录时服务器一起返回；旧版本保存的会话没有这些字段）----
+    #[serde(default)]
+    pub refresh_key: String,
+    #[serde(default)]
+    pub refresh_token: String,
+    #[serde(default)]
+    pub openid: String,
+    #[serde(default)]
+    pub access_token: String,
+    #[serde(default)]
+    pub unionid: String,
+    #[serde(default)]
+    pub str_musicid: String,
+    #[serde(default)]
+    pub expired_at: i64,
+    /// musickey 生成时间（秒）
+    #[serde(default)]
+    pub key_created: u64,
+    /// musickey 有效期（秒）
+    #[serde(default)]
+    pub key_expires_in: u64,
 }
 
 impl Session {
     pub fn logged_in(&self) -> bool {
         self.uin != 0 && !self.musickey.is_empty()
+    }
+
+    /// 能否尝试续期。实测 QQ 登录只带 musicid + musickey 也能续期，
+    /// 所以旧版本保存的会话（没有 refresh_key）同样可以续。
+    pub fn can_refresh(&self) -> bool {
+        self.logged_in()
+    }
+
+    /// 从登录/续期接口的 req.data 里取出会话；没给的字段沿用旧值
+    fn from_login(d: &Value, login_type: u8, old: &Session) -> Option<Session> {
+        let num = |k: &str| d[k].as_u64().or_else(|| d[k].as_str().and_then(|s| s.parse().ok()));
+        let text = |k: &str, prev: &str| d[k].as_str().filter(|v| !v.is_empty()).unwrap_or(prev).to_string();
+        let uin = num("musicid").or_else(|| num("str_musicid")).unwrap_or(0);
+        let musickey = d["musickey"].as_str().unwrap_or("").to_string();
+        if uin == 0 || musickey.is_empty() {
+            return None;
+        }
+        Some(Session {
+            uin,
+            musickey,
+            login_type,
+            refresh_key: text("refresh_key", &old.refresh_key),
+            refresh_token: text("refresh_token", &old.refresh_token),
+            openid: text("openid", &old.openid),
+            access_token: text("access_token", &old.access_token),
+            unionid: text("unionid", &old.unionid),
+            str_musicid: text("str_musicid", &old.str_musicid),
+            expired_at: d["expired_at"].as_i64().unwrap_or(old.expired_at),
+            key_created: num("musickeyCreateTime").unwrap_or_else(|| (now_ms() / 1000) as u64),
+            key_expires_in: num("keyExpiresIn").unwrap_or(old.key_expires_in),
+        })
     }
 }
 
@@ -278,8 +332,18 @@ impl Api {
         }
     }
 
-    /// 调用 musics.fcg 的单个模块方法，返回 req.data
+    /// 调用 musics.fcg 的单个模块方法，返回 req.data。
+    /// 登录过期（1000）时先自动续期一次再重试。
     fn call(&self, module: &str, method: &str, param: Value) -> Result<Value> {
+        match self.call_once(module, method, param.clone()) {
+            Err(e) if e.to_string().starts_with(EXPIRED) && self.session().can_refresh() && self.refresh_login().is_ok() => {
+                self.call_once(module, method, param)
+            }
+            r => r,
+        }
+    }
+
+    fn call_once(&self, module: &str, method: &str, param: Value) -> Result<Value> {
         let body = json!({"comm": self.comm(), "req": {"module": module, "method": method, "param": param}});
         let body = serde_json::to_string(&body)?;
         let url = format!("https://u.y.qq.com/cgi-bin/musics.fcg?_={}&sign={}", now_ms(), sign(&body));
@@ -294,7 +358,7 @@ impl Api {
         let code = v["req"]["code"].as_i64().unwrap_or(-1);
         match code {
             0 => Ok(v["req"]["data"].clone()),
-            1000 => bail!("未登录或登录已过期，请重新登录"),
+            1000 => bail!("{EXPIRED}，请重新登录"),
             _ => bail!("接口返回错误 {code}（{module}.{method}）"),
         }
     }
@@ -729,13 +793,65 @@ impl Api {
             .set("Content-Type", "application/json")
             .send_string(&body.to_string())?;
         let v: Value = serde_json::from_str(&resp.into_string()?)?;
-        let d = &v["req"]["data"];
-        let uin = d["musicid"].as_u64().or_else(|| d["musicid"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
-        let key = d["musickey"].as_str().unwrap_or("").to_string();
-        if uin == 0 || key.is_empty() {
-            bail!("换取 musickey 失败（code {}）", v["req"]["code"]);
+        let s = Session::from_login(&v["req"]["data"], login_type, &Session::default())
+            .with_context(|| format!("换取 musickey 失败（code {}）", v["req"]["code"]))?;
+        self.save_session(s)
+    }
+
+    // ---------------- 登录续期 ----------------
+
+    /// 用 refresh_key/refresh_token 换一个新的 musickey（和官方网页版一样），不用重新扫码。
+    pub fn refresh_login(&self) -> Result<()> {
+        let s = self.session();
+        if !s.can_refresh() {
+            bail!("未登录");
         }
-        self.save_session(Session { uin, musickey: key, login_type })
+        self.do_refresh(s)
+    }
+
+    fn do_refresh(&self, s: Session) -> Result<()> {
+        let str_musicid = if s.str_musicid.is_empty() { s.uin.to_string() } else { s.str_musicid.clone() };
+        let param = if s.login_type == 1 {
+            json!({"openid": s.openid, "refresh_token": s.refresh_token, "str_musicid": str_musicid,
+                   "musickey": s.musickey, "unionid": s.unionid, "refresh_key": s.refresh_key, "loginMode": 2})
+        } else {
+            json!({"openid": s.openid, "access_token": s.access_token, "refresh_token": s.refresh_token,
+                   "expired_in": s.expired_at, "musicid": s.uin, "musickey": s.musickey,
+                   "refresh_key": s.refresh_key, "loginMode": 2})
+        };
+        let body = json!({"comm": {"ct": "19", "cv": "1859", "uin": s.uin.to_string(), "authst": s.musickey,
+                                   "tmeAppID": "qqmusic", "tmeLoginType": s.login_type.to_string()},
+                          "req": {"module": "music.login.LoginServer", "method": "Login", "param": param}});
+        let resp = self
+            .agent
+            .post("https://u.y.qq.com/cgi-bin/musicu.fcg")
+            .set("Referer", REFERER)
+            .set("Content-Type", "application/json")
+            .set("Cookie", &self.auth_cookie())
+            .send_string(&body.to_string())?;
+        let v: Value = serde_json::from_str(&resp.into_string()?)?;
+        let code = v["req"]["code"].as_i64().unwrap_or(-1);
+        if code != 0 {
+            bail!("登录续期失败（code {code}），请重新扫码登录");
+        }
+        let new = Session::from_login(&v["req"]["data"], s.login_type, &s)
+            .with_context(|| format!("登录续期失败：没有返回新的 musickey（code {code}）"))?;
+        self.save_session(new)
+    }
+
+    /// 启动时调用：用掉一半有效期（最多 12 小时）就续期一次。返回是否续期了。
+    pub fn refresh_if_needed(&self) -> Result<bool> {
+        let s = self.session();
+        if !s.can_refresh() {
+            return Ok(false);
+        }
+        let now = (now_ms() / 1000) as u64;
+        let limit = if s.key_expires_in > 0 { (s.key_expires_in / 2).min(12 * 3600) } else { 12 * 3600 };
+        if s.key_created > 0 && now.saturating_sub(s.key_created) < limit {
+            return Ok(false);
+        }
+        self.refresh_login()?;
+        Ok(true)
     }
 
     // ---------------- 登录：粘贴 Cookie ----------------
@@ -755,7 +871,7 @@ impl Api {
         let wx = map.get("wxuin").is_some() || map.get("tmeLoginType").map(String::as_str) == Some("1");
         let uin_raw = map.get("uin").or(map.get("wxuin")).or(map.get("p_uin")).context("Cookie 里没有 uin")?;
         let uin: u64 = uin_raw.trim_start_matches(|c: char| !c.is_ascii_digit() || c == '0').parse().context("uin 格式不对")?;
-        self.save_session(Session { uin, musickey: key, login_type: if wx { 1 } else { 2 } })
+        self.save_session(Session { uin, musickey: key, login_type: if wx { 1 } else { 2 }, ..Default::default() })
     }
 }
 
@@ -785,6 +901,24 @@ mod tests {
 #[cfg(test)]
 mod live {
     use super::*;
+
+    /// 续期接口实测（成功会写回 session.json）：cargo test --release -- --ignored --nocapture live::refresh
+    #[test]
+    #[ignore]
+    fn refresh() {
+        let api = Api::new();
+        let before = api.session();
+        println!("before: uin={} can_refresh={} created={} expires_in={}", before.uin, before.can_refresh(), before.key_created, before.key_expires_in);
+        let r = if before.can_refresh() { api.refresh_login() } else { api.do_refresh(before.clone()) };
+        let after = api.session();
+        println!("result: {:?}", r.as_ref().err());
+        println!("key changed: {}  refresh_key: {}  refresh_token: {}  created={} expires_in={}",
+                 after.musickey != before.musickey, !after.refresh_key.is_empty(), !after.refresh_token.is_empty(),
+                 after.key_created, after.key_expires_in);
+        if r.is_ok() {
+            println!("guess after refresh: {:?}", api.guess_you_like().map(|g| g.len()));
+        }
+    }
 
     #[test]
     #[ignore]

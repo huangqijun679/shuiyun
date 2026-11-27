@@ -73,6 +73,8 @@ fn dispatch(op: &str, a: Value) -> Result<Value> {
         "playlist" => json!(api.playlist_songs(a["id"].as_u64().unwrap_or(0))?),
         "guess" => json!(api.guess_you_like()?),
         "avatar" => json!(api.avatar_url()?),
+        // 启动/回到前台时调用：快过期就用 refresh_key 续期，返回是否续期了
+        "refresh" => json!(api.refresh_if_needed()?),
         "logout" => {
             api.logout();
             Value::Null

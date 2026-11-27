@@ -1496,6 +1496,21 @@ fn build_ui(gtk_app: &adw::Application) {
         app.load_playlists();
         app.load_recommend();
     }
+    // 登录自动续期：启动时检查一次，之后每 6 小时检查一次（用掉一半有效期才真正续期）
+    let api = app.api.clone();
+    let renew = move || {
+        let api = api.clone();
+        bg(move || api.refresh_if_needed(), |r| {
+            if let Err(e) = r {
+                eprintln!("登录续期：{e}");
+            }
+        });
+    };
+    renew();
+    glib::timeout_add_seconds_local(6 * 3600, move || {
+        renew();
+        glib::ControlFlow::Continue
+    });
     window.present();
     // 调试用：每 10 秒打印一次重绘帧数
     if std::env::var_os("QQMUSIC_FPS").is_some() {

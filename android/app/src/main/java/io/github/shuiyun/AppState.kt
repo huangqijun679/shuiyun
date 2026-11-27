@@ -56,6 +56,8 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
     fun chooseSkin(s: Skin) { skin = s; prefs.edit().putString("skin", s.name).apply() }
 
     fun refreshSession() = scope.launch {
+        // 登录自动续期：快过期时用 refresh_key 换新的 musickey，失败不影响继续使用
+        runCatching { Core.req("refresh") }
         val s = runCatching { Core.req("session") as JSONObject }.getOrNull() ?: return@launch
         loggedIn = s.optBoolean("logged_in")
         uin = s.optLong("uin")
