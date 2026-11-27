@@ -1,0 +1,26 @@
+[package]
+name = "shuiyun_core"
+version = "0.1.0"
+edition = "2021"
+description = "水韵的 Rust 核心（与桌面版共用 src/api.rs、src/lrc.rs），通过 JNI 给安卓端调用"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+jni = { version = "0.21", default-features = false }
+ureq = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+base64 = "0.22"
+anyhow = "1"
+rand = "0.8"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

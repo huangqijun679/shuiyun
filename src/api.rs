@@ -1,0 +1,820 @@
+//! QQ 音乐非官方 Web 接口。接口与签名均来自开源社区的逆向结果，随时可能失效。
+//! 播放只取普通音频（m4a/mp3）；下载优先取普通音频，付费加密格式（mflac/mgg/mmp4）用
+//! 服务器给的 `ekey` 当场解密（见 `decrypt.rs`）。
+
+use anyhow::{anyhow, bail, Context, Result};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha1::{Digest, Sha1};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+const REFERER: &str = "https://y.qq.com/";
+const QQ_APPID: &str = "716027609";
+const QQ_3RD_AID: &str = "100497308";
+const WX_APPID: &str = "wx48db31d50e334801";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Song {
+    pub mid: String,
+    pub media_mid: String,
+    pub name: String,
+    pub singer: String,
+    pub album: String,
+    pub album_mid: String,
+    pub interval: u32,
+    /// 1 = 需要付费/VIP 才能播放
+    pub pay_play: u8,
+    /// 1 = 需要付费/VIP 才能下载（官方只提供加密格式）
+    pub pay_down: u8,
+}
+
+impl Song {
+    fn from_json(v: &Value) -> Option<Song> {
+        let mid = v["mid"].as_str()?.to_string();
+        let singer = v["singer"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|s| s["name"].as_str()).collect::<Vec<_>>().join(" / "))
+            .unwrap_or_default();
+        Some(Song {
+            media_mid: v["file"]["media_mid"].as_str().filter(|s| !s.is_empty()).unwrap_or(&mid).to_string(),
+            name: v["name"].as_str().or(v["title"].as_str()).unwrap_or("").to_string(),
+            singer,
+            album: v["album"]["name"].as_str().unwrap_or("").to_string(),
+            album_mid: v["album"]["mid"].as_str().unwrap_or("").to_string(),
+            interval: v["interval"].as_u64().unwrap_or(0) as u32,
+            pay_play: v["pay"]["pay_play"].as_u64().unwrap_or(0) as u8,
+            pay_down: v["pay"]["pay_down"].as_u64().unwrap_or(1) as u8,
+            mid,
+        })
+    }
+
+    pub fn cover_url(&self) -> Option<String> {
+        (!self.album_mid.is_empty())
+            .then(|| format!("https://y.qq.com/music/photo_new/T002R300x300M000{}.jpg", self.album_mid))
+    }
+}
+
+/// 下载音质；所选音质没有时自动往下降一档
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Quality {
+    Standard,
+    High,
+    Lossless,
+}
+
+/// 一次下载的结果。`path` 是要放进音乐库的文件：解密成功时是真实格式（flac/mp3/m4a），
+/// 失败时是服务器给的加密文件；`format` 是它的扩展名，`note` 说明解密失败的原因。
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct Downloaded {
+    pub path: PathBuf,
+    pub format: String,
+    pub decrypted: bool,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Playlist {
+    pub id: u64,
+    pub name: String,
+    pub count: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Session {
+    pub uin: u64,
+    pub musickey: String,
+    /// 1 = 微信, 2 = QQ
+    pub login_type: u8,
+}
+
+impl Session {
+    pub fn logged_in(&self) -> bool {
+        self.uin != 0 && !self.musickey.is_empty()
+    }
+}
+
+pub struct Api {
+    agent: ureq::Agent,
+    pub session: Mutex<Session>,
+    guid: String,
+}
+
+fn now_ms() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()
+}
+
+pub fn config_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
+    let dir = base.join("shuiyun");
+    // 改名前叫 qqmusic-rust：第一次启动时把旧目录（登录状态、设置）搬过来，免得重新登录
+    let old = base.join("qqmusic-rust");
+    if !dir.exists() && old.is_dir() {
+        let _ = std::fs::rename(&old, &dir);
+    }
+    dir
+}
+
+/// QQ 登录用的 hash33（ptqrtoken / g_tk）
+pub fn hash33(s: &str, init: i64) -> i64 {
+    let mut h = init;
+    for c in s.bytes() {
+        h = h.wrapping_add((h << 5).wrapping_add(c as i64));
+    }
+    h & 0x7fff_ffff
+}
+
+/// musics.fcg 的请求签名（zzc 算法）
+fn sign(body: &str) -> String {
+    const P1: [usize; 8] = [23, 14, 6, 36, 16, 40, 7, 19];
+    const P2: [usize; 8] = [16, 1, 32, 12, 19, 27, 8, 5];
+    const SC: [u8; 20] = [89, 39, 179, 150, 218, 82, 58, 252, 177, 52, 186, 123, 120, 64, 242, 133, 143, 161, 121, 179];
+    let h: Vec<u8> = Sha1::digest(body.as_bytes())
+        .iter()
+        .flat_map(|b| format!("{b:02X}").into_bytes())
+        .collect();
+    let pick = |idx: &[usize]| idx.iter().filter(|&&i| i < 40).map(|&i| h[i] as char).collect::<String>();
+    let p3: Vec<u8> = SC
+        .iter()
+        .enumerate()
+        .map(|(i, v)| v ^ u8::from_str_radix(std::str::from_utf8(&h[i * 2..i * 2 + 2]).unwrap(), 16).unwrap())
+        .collect();
+    let b64: String = base64::engine::general_purpose::STANDARD
+        .encode(p3)
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | '+' | '='))
+        .collect();
+    format!("zzc{}{}{}", pick(&P1), b64, pick(&P2)).to_lowercase()
+}
+
+/// 从 Set-Cookie 里取出 name=value
+fn collect_cookies(resp: &ureq::Response, jar: &mut BTreeMap<String, String>) {
+    for c in resp.all("set-cookie") {
+        if let Some((kv, _)) = c.split_once(';').or(Some((c, ""))) {
+            if let Some((k, v)) = kv.split_once('=') {
+                if !v.is_empty() {
+                    jar.insert(k.trim().to_string(), v.trim().to_string());
+                }
+            }
+        }
+    }
+}
+
+fn cookie_header(jar: &BTreeMap<String, String>) -> String {
+    jar.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ")
+}
+
+/// 解析 QQ ptlogin 的 ptuiCB('x','y','url',...) 回调
+fn parse_ptuicb(s: &str) -> Vec<String> {
+    let inner = s.split_once('(').map(|x| x.1).unwrap_or("");
+    inner.split("','").map(|p| p.trim_matches(|c| c == '\'' || c == ')' || c == ';' || c == ' ' || c == '\n').to_string()).collect()
+}
+
+pub enum QrState {
+    Waiting,
+    Scanned,
+    Expired,
+    Done,
+}
+
+pub struct QqQr {
+    pub png: Vec<u8>,
+    qrsig: String,
+    /// 手机已确认、但换票（check_sig/OAuth）还没成功时保留的跳转地址和 cookie。
+    /// ptqrlogin 只会返回一次成功，之后再轮询就是“已失效”，所以必须留着重试。
+    pending: std::sync::Mutex<Option<(String, BTreeMap<String, String>)>>,
+}
+
+impl QqQr {
+    pub fn sig(&self) -> &str {
+        &self.qrsig
+    }
+    /// 进程被系统杀掉后，用保存下来的 qrsig 恢复轮询
+    pub fn restore(qrsig: String) -> QqQr {
+        QqQr { png: Vec::new(), qrsig, pending: Default::default() }
+    }
+}
+
+pub struct WxQr {
+    pub image: Vec<u8>,
+    uuid: String,
+    /// 微信已确认、但 code 换 musickey 还没成功时保留的 code
+    pending: std::sync::Mutex<Option<String>>,
+}
+
+impl WxQr {
+    pub fn sig(&self) -> &str {
+        &self.uuid
+    }
+    pub fn restore(uuid: String) -> WxQr {
+        WxQr { image: Vec::new(), uuid, pending: Default::default() }
+    }
+}
+
+impl Api {
+    pub fn new() -> Api {
+        let agent = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(20))
+            .redirects(0)
+            .user_agent(UA)
+            .build();
+        let session = std::fs::read_to_string(config_dir().join("session.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        Api { agent, session: Mutex::new(session), guid: format!("{}", now_ms() % 10_000_000_000) }
+    }
+
+    pub fn session(&self) -> Session {
+        self.session.lock().unwrap().clone()
+    }
+
+    fn save_session(&self, s: Session) -> Result<()> {
+        let dir = config_dir();
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("session.json");
+        std::fs::write(&path, serde_json::to_string(&s)?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        *self.session.lock().unwrap() = s;
+        Ok(())
+    }
+
+    pub fn logout(&self) {
+        let _ = std::fs::remove_file(config_dir().join("session.json"));
+        *self.session.lock().unwrap() = Session::default();
+    }
+
+    fn comm(&self) -> Value {
+        let s = self.session();
+        if s.logged_in() {
+            json!({"ct": "19", "cv": "1859", "uin": s.uin.to_string(), "authst": s.musickey,
+                   "tmeLoginType": s.login_type.to_string()})
+        } else {
+            json!({"ct": "19", "cv": "1859", "uin": "0"})
+        }
+    }
+
+    fn auth_cookie(&self) -> String {
+        let s = self.session();
+        if s.logged_in() {
+            format!(
+                "uin={0}; qqmusic_key={1}; qm_keyst={1}; tmeLoginType={2}",
+                s.uin, s.musickey, s.login_type
+            )
+        } else {
+            String::new()
+        }
+    }
+
+    /// 调用 musics.fcg 的单个模块方法，返回 req.data
+    fn call(&self, module: &str, method: &str, param: Value) -> Result<Value> {
+        let body = json!({"comm": self.comm(), "req": {"module": module, "method": method, "param": param}});
+        let body = serde_json::to_string(&body)?;
+        let url = format!("https://u.y.qq.com/cgi-bin/musics.fcg?_={}&sign={}", now_ms(), sign(&body));
+        let resp = self
+            .agent
+            .post(&url)
+            .set("Referer", REFERER)
+            .set("Content-Type", "application/json")
+            .set("Cookie", &self.auth_cookie())
+            .send_string(&body)?;
+        let v: Value = serde_json::from_str(&resp.into_string()?)?;
+        let code = v["req"]["code"].as_i64().unwrap_or(-1);
+        match code {
+            0 => Ok(v["req"]["data"].clone()),
+            1000 => bail!("未登录或登录已过期，请重新登录"),
+            _ => bail!("接口返回错误 {code}（{module}.{method}）"),
+        }
+    }
+
+    pub fn search(&self, query: &str, page: u32) -> Result<Vec<Song>> {
+        let d = self.call(
+            "music.search.SearchCgiService",
+            "DoSearchForQQMusicDesktop",
+            json!({"query": query, "num_per_page": 30, "page_num": page, "search_type": 0}),
+        )?;
+        Ok(songs_of(&d["body"]["song"]["list"]))
+    }
+
+    /// 获取可播放 URL。返回 Ok(None) 表示该账号无权播放（VIP/付费/无版权）。
+    pub fn song_url(&self, song: &Song) -> Result<Option<String>> {
+        let s = self.session();
+        if !s.logged_in() {
+            bail!("QQ 音乐现在要求登录后才能获取播放地址，请先登录");
+        }
+        for (pre, ext) in [("C400", "m4a"), ("M500", "mp3")] {
+            if let Some((url, _)) = self.vkey_url(song, &format!("{pre}{}.{ext}", song.media_mid))? {
+                return Ok(Some(url));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 取播放/下载 URL，以及服务器给的解密 key（`ekey`，可能为空）。
+    fn vkey_url(&self, song: &Song, filename: &str) -> Result<Option<(String, String)>> {
+        let d = self.call(
+            "vkey.GetVkeyServer",
+            "CgiGetVkey",
+            json!({"guid": self.guid, "songmid": [song.mid], "songtype": [0], "uin": self.session().uin.to_string(),
+                   "loginflag": 1, "platform": "20", "filename": [filename]}),
+        )?;
+        let mi = &d["midurlinfo"][0];
+        let purl = mi["purl"].as_str().unwrap_or("");
+        if purl.is_empty() {
+            return Ok(None);
+        }
+        let sip = self.sip(&d);
+        Ok(Some((format!("{sip}{purl}"), mi["ekey"].as_str().unwrap_or("").to_string())))
+    }
+
+    /// 下载用的 vkey（`songtype: 1`）：加密格式往往只有这条路给，返回的 `ekey` 用来解密。
+    fn vkey_download(&self, song: &Song, filename: &str) -> Result<Option<(String, String)>> {
+        let d = self.call(
+            "vkey.GetVkeyServer",
+            "CgiGetVkey",
+            json!({"guid": self.guid, "songmid": [song.mid], "songtype": [1], "uin": self.session().uin.to_string(),
+                   "loginflag": 1, "platform": "20", "filename": [filename]}),
+        )?;
+        let mi = &d["midurlinfo"][0];
+        let purl = mi["purl"].as_str().unwrap_or("");
+        if purl.is_empty() {
+            return Ok(None);
+        }
+        let sip = self.sip(&d);
+        Ok(Some((format!("{sip}{purl}"), mi["ekey"].as_str().unwrap_or("").to_string())))
+    }
+
+    /// 加密文件的解密 key。vkey 一般已经带在 `ekey` 里；没带时向 `music.vkey.GetEVkey` 要一次。
+    fn evkey(&self, song: &Song, filename: &str, got: &str) -> String {
+        if !got.is_empty() {
+            return got.to_string();
+        }
+        self.call(
+            "music.vkey.GetEVkey",
+            "CgiGetEVkey",
+            json!({"filename": [filename], "guid": self.guid, "songmid": [song.mid], "songtype": [1],
+                   "uin": self.session().uin.to_string(), "loginflag": 1, "platform": "20", "ctx": 1}),
+        )
+        .ok()
+        .and_then(|d| Some(d["midurlinfo"][0]["ekey"].as_str().unwrap_or("").to_string()))
+        .unwrap_or_default()
+    }
+
+    fn sip(&self, d: &Value) -> String {
+        d["sip"]
+            .as_array()
+            .and_then(|a| a.iter().filter_map(|x| x.as_str()).find(|x| x.starts_with("https")))
+            .unwrap_or("https://isure.stream.qqmusic.qq.com/")
+            .to_string()
+    }
+
+    /// 下载到 dir。先取服务器给的**普通**音频（flac/mp3/m4a，任何播放器都能放）；
+    /// 只有付费下载的歌才取加密格式（mflac/mgg），并用服务器给的 `ekey` 当场解密。
+    /// 解密失败时保留加密原件，`decrypted` 为 false 并在 `note` 里说明原因。
+    pub fn download(&self, song: &Song, dir: &Path, quality: Quality) -> Result<Downloaded> {
+        if !self.session().logged_in() {
+            bail!("请先登录");
+        }
+        let encrypted = song.pay_down != 0;
+        const PLAIN: [(&str, &str); 4] = [("F000", "flac"), ("M800", "mp3"), ("M500", "mp3"), ("C400", "m4a")];
+        const ENC: [(&str, &str); 4] = [("F0M0", "mflac"), ("O800", "mgg"), ("O600", "mgg"), ("O400", "mgg")];
+        let start = match quality {
+            Quality::Lossless => 0,
+            Quality::High => 1,
+            Quality::Standard => 2,
+        };
+        // 同一音质档先试普通格式，再试加密格式；所选音质没有时自动降/升一档。
+        let mut candidates: Vec<(&str, &str, bool)> = Vec::new();
+        for i in (start..PLAIN.len()).chain((0..start).rev()) {
+            candidates.push((PLAIN[i].0, PLAIN[i].1, false));
+            if encrypted {
+                candidates.push((ENC[i].0, ENC[i].1, true));
+            }
+        }
+        let base: String = format!("{} - {}", song.singer, song.name)
+            .chars()
+            .map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c })
+            .collect();
+        std::fs::create_dir_all(dir)?;
+        for (pre, ext, enc) in candidates {
+            let filename = format!("{pre}{}.{ext}", song.media_mid);
+            let got = if enc { self.vkey_download(song, &filename)? } else { self.vkey_url(song, &filename)? };
+            let Some((url, ekey)) = got else { continue };
+            let path = dir.join(format!("{base}.{ext}"));
+            if !path.exists() {
+                let part = dir.join(format!("{base}.{ext}.part"));
+                // 服务器有时给了地址但 CDN 上没有这个音质的文件（404），换下一档
+                let resp = match self.agent.get(&url).timeout(Duration::from_secs(900)).call() {
+                    Ok(r) => r,
+                    Err(ureq::Error::Status(..)) => continue,
+                    Err(_) => bail!("网络错误，下载中断"),
+                };
+                let mut f = std::fs::File::create(&part)?;
+                if std::io::copy(&mut resp.into_reader(), &mut f).is_err() {
+                    let _ = std::fs::remove_file(&part);
+                    bail!("网络错误，下载中断");
+                }
+                std::fs::rename(&part, &path)?;
+            }
+            if let Ok(lrc) = self.lyric(song) {
+                if !lrc.trim().is_empty() {
+                    let _ = std::fs::write(dir.join(format!("{base}.lrc")), lrc);
+                }
+            }
+            if ext == "mflac" || ext == "mgg" || ext == "mmp4" {
+                let key = self.evkey(song, &filename, &ekey);
+                match crate::decrypt::to_plain(&path, &key) {
+                    Ok((out, format)) => {
+                        // 解密成功：加密原件没用了，删掉免得两个版本混在音乐目录里
+                        let _ = std::fs::remove_file(&path);
+                        return Ok(Downloaded { path: out, format: format.to_string(), decrypted: true, note: None });
+                    }
+                    Err(e) => {
+                        return Ok(Downloaded {
+                            path,
+                            format: ext.to_string(),
+                            decrypted: false,
+                            note: Some(format!("{e:#}")),
+                        });
+                    }
+                }
+            }
+            return Ok(Downloaded { path, format: ext.to_string(), decrypted: false, note: None });
+        }
+        bail!("《{}》没有可下载的音源（无权限或该音质不存在）", song.name)
+    }
+
+    pub fn lyric(&self, song: &Song) -> Result<String> {
+        let d = self.call(
+            "music.musichallSong.PlayLyricInfo",
+            "GetPlayLyricInfo",
+            json!({"songMID": song.mid, "songID": 0}),
+        )?;
+        let b = d["lyric"].as_str().unwrap_or("");
+        Ok(String::from_utf8_lossy(&base64::engine::general_purpose::STANDARD.decode(b)?).into_owned())
+    }
+
+    pub fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
+        let resp = self.agent.get(url).set("Referer", REFERER).call()?;
+        let mut buf = Vec::new();
+        resp.into_reader().take(8 << 20).read_to_end(&mut buf)?;
+        Ok(buf)
+    }
+
+    pub fn user_playlists(&self) -> Result<Vec<Playlist>> {
+        let s = self.session();
+        if !s.logged_in() {
+            bail!("请先登录");
+        }
+        let d = self.call("music.musicasset.PlaylistBaseRead", "GetPlaylistByUin", json!({"uin": s.uin.to_string()}));
+        if let Ok(d) = &d {
+            if let Some(list) = d["v_playlist"].as_array().filter(|l| !l.is_empty()) {
+                return Ok(list
+                    .iter()
+                    .map(|p| Playlist {
+                        id: p["tid"].as_u64().unwrap_or(0),
+                        name: p["dirName"].as_str().unwrap_or("").to_string(),
+                        count: p["songNum"].as_u64().unwrap_or(0),
+                    })
+                    .collect());
+            }
+        }
+        // 旧接口兜底
+        let url = format!(
+            "https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?hostuin={0}&sin=0&size=200&g_tk=5381&loginUin={0}&format=json&inCharset=utf-8&outCharset=utf-8",
+            s.uin
+        );
+        let resp = self.agent.get(&url).set("Referer", REFERER).set("Cookie", &self.auth_cookie()).call()?;
+        let v: Value = serde_json::from_str(&resp.into_string()?)?;
+        let list = v["data"]["disslist"].as_array().ok_or_else(|| anyhow!("获取歌单失败：{}", v["msg"]))?;
+        Ok(list
+            .iter()
+            .map(|p| Playlist {
+                id: p["tid"].as_u64().unwrap_or(0),
+                name: p["diss_name"].as_str().unwrap_or("").to_string(),
+                count: p["song_cnt"].as_u64().unwrap_or(0),
+            })
+            .filter(|p| p.id != 0)
+            .collect())
+    }
+
+    /// 当前登录用户的头像地址
+    pub fn avatar_url(&self) -> Result<String> {
+        let s = self.session();
+        let url = format!(
+            "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?format=json&cid=205360838&userid={}&reqfrom=1",
+            s.uin
+        );
+        let resp = self.agent.get(&url).set("Referer", REFERER).set("Cookie", &self.auth_cookie()).call()?;
+        let v: Value = serde_json::from_str(&resp.into_string()?)?;
+        let pic = v["data"]["creator"]["headpic"].as_str().filter(|p| !p.is_empty()).context("没有头像")?;
+        Ok(pic.replacen("http://", "https://", 1))
+    }
+
+    pub fn playlist_songs(&self, id: u64) -> Result<Vec<Song>> {
+        let d = self.call(
+            "music.srfDissInfo.aiDissInfo",
+            "uniform_get_Dissinfo",
+            json!({"disstid": id, "song_begin": 0, "song_num": 1000, "onlysonglist": 0, "tag": 1, "userinfo": 1}),
+        )?;
+        Ok(songs_of(&d["songlist"]))
+    }
+
+    /// “猜你喜欢”个性电台（需要登录）
+    /// 猜你喜欢电台每次只给 5 首左右，而且只有一批接一批地要才会给新歌（并发请求会拿到同一批），
+    /// 所以顺序多取几批、去重，凑够 GUESS_COUNT 首。
+    pub fn guess_you_like(&self) -> Result<Vec<Song>> {
+        const GUESS_COUNT: usize = 30;
+        let mut out: Vec<Song> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut empty = 0;
+        for _ in 0..12 {
+            let d = match self.call(
+                "music.radioProxy.MbTrackRadioSvr",
+                "get_radio_track",
+                json!({"id": 99, "num": 20, "from": 0, "scene": 0, "song_ids": [], "ext": {"bluetooth": ""}, "should_count_down": 1}),
+            ) {
+                Ok(d) => d,
+                // 第一批就失败才报错；后面某批失败就先返回已经拿到的
+                Err(e) if out.is_empty() => return Err(e),
+                Err(_) => break,
+            };
+            let before = out.len();
+            for s in songs_of(&d["tracks"]) {
+                if seen.insert(s.mid.clone()) {
+                    out.push(s);
+                }
+            }
+            if out.len() >= GUESS_COUNT {
+                break;
+            }
+            // 连续两批都没有新歌，说明电台给不出更多了
+            if out.len() == before {
+                empty += 1;
+                if empty >= 2 {
+                    break;
+                }
+            } else {
+                empty = 0;
+            }
+        }
+        out.truncate(GUESS_COUNT);
+        Ok(out)
+    }
+
+    // ---------------- 登录：QQ 扫码 ----------------
+
+    pub fn qq_qr(&self) -> Result<QqQr> {
+        let url = format!(
+            "https://ssl.ptlogin2.qq.com/ptqrshow?appid={QQ_APPID}&e=2&l=M&s=3&d=72&v=4&t=0.{}&daid=383&pt_3rd_aid={QQ_3RD_AID}",
+            now_ms()
+        );
+        let resp = self.agent.get(&url).set("Referer", "https://xui.ptlogin2.qq.com/").call()?;
+        let mut jar = BTreeMap::new();
+        collect_cookies(&resp, &mut jar);
+        let qrsig = jar.remove("qrsig").context("没有拿到 qrsig")?;
+        let mut png = Vec::new();
+        resp.into_reader().read_to_end(&mut png)?;
+        Ok(QqQr { png, qrsig, pending: Default::default() })
+    }
+
+    pub fn qq_qr_poll(&self, qr: &QqQr) -> Result<QrState> {
+        let retry = qr.pending.lock().unwrap().clone();
+        if let Some((jump, jar)) = retry {
+            self.qq_finish(&jump, jar)?;
+            *qr.pending.lock().unwrap() = None;
+            return Ok(QrState::Done);
+        }
+        let url = format!(
+            "https://ssl.ptlogin2.qq.com/ptqrlogin?u1=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump&ptqrtoken={}&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-{}&js_ver=20102616&js_type=1&pt_uistyle=40&aid={QQ_APPID}&daid=383&pt_3rd_aid={QQ_3RD_AID}&has_onekey=1",
+            hash33(&qr.qrsig, 0),
+            now_ms()
+        );
+        let resp = self
+            .agent
+            .get(&url)
+            .set("Referer", "https://xui.ptlogin2.qq.com/")
+            .set("Cookie", &format!("qrsig={}", qr.qrsig))
+            .call()?;
+        let mut jar = BTreeMap::new();
+        collect_cookies(&resp, &mut jar);
+        let text = resp.into_string()?;
+        let parts = parse_ptuicb(&text);
+        match parts.first().map(String::as_str) {
+            Some("66") => Ok(QrState::Waiting),
+            Some("67") => Ok(QrState::Scanned),
+            Some("65") => Ok(QrState::Expired),
+            Some("0") => {
+                let jump = parts.get(2).cloned().unwrap_or_default();
+                *qr.pending.lock().unwrap() = Some((jump.clone(), jar.clone()));
+                self.qq_finish(&jump, jar)?;
+                *qr.pending.lock().unwrap() = None;
+                Ok(QrState::Done)
+            }
+            _ => bail!("扫码状态异常：{}", parts.get(4).cloned().unwrap_or(text)),
+        }
+    }
+
+    fn qq_finish(&self, jump: &str, mut jar: BTreeMap<String, String>) -> Result<()> {
+        // 1. check_sig，拿到 p_skey 等 cookie
+        let resp = self.agent.get(jump).set("Cookie", &cookie_header(&jar)).call()?;
+        collect_cookies(&resp, &mut jar);
+        let p_skey = jar.get("p_skey").cloned().context("登录失败：没有拿到 p_skey")?;
+        let g_tk = hash33(&p_skey, 5381);
+        // 2. 授权给 QQ 音乐（graph.qq.com OAuth）
+        let resp = self
+            .agent
+            .post("https://graph.qq.com/oauth2.0/authorize")
+            .set("Cookie", &cookie_header(&jar))
+            .set("Referer", "https://graph.qq.com/")
+            .send_form(&[
+                ("response_type", "code"),
+                ("client_id", QQ_3RD_AID),
+                ("redirect_uri", "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/"),
+                ("scope", "get_user_info,get_app_friends"),
+                ("state", "state"),
+                ("switch", ""),
+                ("from_ptlogin", "1"),
+                ("src", "1"),
+                ("update_auth", "1"),
+                ("openapi", "1010_1030"),
+                ("g_tk", &g_tk.to_string()),
+                ("auth_time", &now_ms().to_string()),
+                ("ui", &self.guid),
+            ])?;
+        let loc = resp.header("location").unwrap_or("").to_string();
+        let code = loc
+            .split(['?', '&'])
+            .find_map(|kv| kv.strip_prefix("code="))
+            .context("登录失败：OAuth 没有返回 code")?
+            .to_string();
+        // 3. 用 code 换 QQ 音乐的 musickey
+        let body = json!({"comm": {"g_tk": g_tk, "platform": "yqq", "ct": 24, "cv": 0},
+                          "req": {"module": "QQConnectLogin.LoginServer", "method": "QQLogin", "param": {"code": code}}});
+        self.exchange_login(body, 2)
+    }
+
+    // ---------------- 登录：微信扫码 ----------------
+
+    pub fn wx_qr(&self) -> Result<WxQr> {
+        let url = format!(
+            "https://open.weixin.qq.com/connect/qrconnect?appid={WX_APPID}&redirect_uri=https%3A%2F%2Fy.qq.com%2Fportal%2Fwx_redirect.html%3Flogin_type%3D2%26surl%3Dhttps%3A%2F%2Fy.qq.com%2F&response_type=code&scope=snsapi_login&state=STATE&href=https%3A%2F%2Fy.qq.com%2Fmediastyle%2Fmusic_v17%2Fsrc%2Fcss%2Fpopup_wechat.css%23wechat_redirect"
+        );
+        let html = self.agent.get(&url).call()?.into_string()?;
+        let uuid = html
+            .split("/connect/qrcode/")
+            .nth(1)
+            .and_then(|s| s.split(|c: char| c == '"' || c == '\'' || c == '?').next())
+            .context("没有找到微信二维码")?
+            .to_string();
+        let image = self.get_bytes(&format!("https://open.weixin.qq.com/connect/qrcode/{uuid}"))?;
+        Ok(WxQr { image, uuid, pending: Default::default() })
+    }
+
+    /// 微信长轮询（服务器会挂起最多约 25 秒）
+    pub fn wx_qr_poll(&self, qr: &WxQr) -> Result<QrState> {
+        let retry = qr.pending.lock().unwrap().clone();
+        if let Some(code) = retry {
+            self.wx_exchange(&code)?;
+            *qr.pending.lock().unwrap() = None;
+            return Ok(QrState::Done);
+        }
+        let url = format!("https://lp.open.weixin.qq.com/connect/l/qrconnect?uuid={}&_={}", qr.uuid, now_ms());
+        let text = self.agent.get(&url).timeout(Duration::from_secs(40)).call()?.into_string()?;
+        let errcode = text.split("wx_errcode=").nth(1).and_then(|s| s.split(';').next()).unwrap_or("");
+        match errcode {
+            "408" => Ok(QrState::Waiting),
+            "404" => Ok(QrState::Scanned),
+            "402" | "403" => Ok(QrState::Expired),
+            "405" => {
+                let code = text
+                    .split("wx_code='")
+                    .nth(1)
+                    .and_then(|s| s.split('\'').next())
+                    .filter(|c| !c.is_empty())
+                    .context("微信没有返回 code")?;
+                *qr.pending.lock().unwrap() = Some(code.to_string());
+                self.wx_exchange(code)?;
+                *qr.pending.lock().unwrap() = None;
+                Ok(QrState::Done)
+            }
+            _ => bail!("微信扫码状态异常：{text}"),
+        }
+    }
+
+    fn wx_exchange(&self, code: &str) -> Result<()> {
+        let body = json!({"comm": {"tmeAppID": "qqmusic", "tmeLoginType": "1", "platform": "yqq", "ct": 24, "cv": 0},
+                          "req": {"module": "music.login.LoginServer", "method": "Login",
+                                  "param": {"code": code, "strAppid": WX_APPID}}});
+        self.exchange_login(body, 1)
+    }
+
+    fn exchange_login(&self, body: Value, login_type: u8) -> Result<()> {
+        let resp = self
+            .agent
+            .post("https://u.y.qq.com/cgi-bin/musicu.fcg")
+            .set("Referer", REFERER)
+            .set("Content-Type", "application/json")
+            .send_string(&body.to_string())?;
+        let v: Value = serde_json::from_str(&resp.into_string()?)?;
+        let d = &v["req"]["data"];
+        let uin = d["musicid"].as_u64().or_else(|| d["musicid"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
+        let key = d["musickey"].as_str().unwrap_or("").to_string();
+        if uin == 0 || key.is_empty() {
+            bail!("换取 musickey 失败（code {}）", v["req"]["code"]);
+        }
+        self.save_session(Session { uin, musickey: key, login_type })
+    }
+
+    // ---------------- 登录：粘贴 Cookie ----------------
+
+    pub fn login_with_cookie(&self, cookie: &str) -> Result<()> {
+        let mut map = BTreeMap::new();
+        for kv in cookie.split(';') {
+            if let Some((k, v)) = kv.split_once('=') {
+                map.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+        let key = map
+            .get("qqmusic_key")
+            .or(map.get("qm_keyst"))
+            .cloned()
+            .context("Cookie 里没有 qqmusic_key 或 qm_keyst")?;
+        let wx = map.get("wxuin").is_some() || map.get("tmeLoginType").map(String::as_str) == Some("1");
+        let uin_raw = map.get("uin").or(map.get("wxuin")).or(map.get("p_uin")).context("Cookie 里没有 uin")?;
+        let uin: u64 = uin_raw.trim_start_matches(|c: char| !c.is_ascii_digit() || c == '0').parse().context("uin 格式不对")?;
+        self.save_session(Session { uin, musickey: key, login_type: if wx { 1 } else { 2 } })
+    }
+}
+
+fn songs_of(v: &Value) -> Vec<Song> {
+    v.as_array().map(|a| a.iter().filter_map(Song::from_json).collect()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ptuicb() {
+        let p = parse_ptuicb("ptuiCB('0','0','https://a.b/c?x=1','0','登录成功！', 'nick')");
+        assert_eq!(p[0], "0");
+        assert_eq!(p[2], "https://a.b/c?x=1");
+    }
+
+    #[test]
+    fn sign_shape() {
+        let s = sign("{}");
+        assert!(s.starts_with("zzc"));
+    }
+}
+
+
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn guess() {
+        let t = std::time::Instant::now();
+        let g = Api::new().guess_you_like().unwrap();
+        println!("guess: {} 首, {:?}", g.len(), t.elapsed());
+    }
+
+    /// 需要已登录：QQMUSIC_DL_DIR=/tmp/x cargo test --release -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn download() {
+        let api = Api::new();
+        let dir = PathBuf::from(std::env::var("QQMUSIC_DL_DIR").unwrap());
+        // QQMUSIC_DL_QUERY="歌名 歌手"：只下载搜索结果第一首（无损起，没有就降档）
+        if let Ok(q) = std::env::var("QQMUSIC_DL_QUERY") {
+            let name = std::env::var("QQMUSIC_DL_NAME").unwrap_or_default();
+            let all: Vec<Song> = (1..=2).flat_map(|p| api.search(&q, p).unwrap()).collect();
+            for s in all.iter().filter(|s| name.is_empty() || s.name == name) {
+                println!("{} - {} [{}] pay_down={} -> {:?}", s.singer, s.name, s.album, s.pay_down, api.download(s, &dir, Quality::Lossless));
+            }
+            return;
+        }
+        let mut songs: Vec<Song> = ["翻唱", "原创 独立音乐", "DJ 混音", "白噪音 雨声", "儿歌"].iter().flat_map(|q| api.search(q, 1).unwrap()).collect();
+        songs.extend(api.search("陈奕迅 十年", 1).unwrap().into_iter().take(1));
+        let free = songs.iter().find(|s| s.pay_down == 0).cloned();
+        for s in free.into_iter().chain(songs.last().cloned()) {
+            println!("{} pay_down={} -> {:?}", s.name, s.pay_down, api.download(&s, &dir, Quality::Lossless));
+        }
+    }
+}
+
