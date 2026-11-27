@@ -89,20 +89,35 @@ fun Header(s: AppState, title: String, caption: String? = null, back: (() -> Uni
                     .clickable { s.sheet = if (s.loggedIn) Sheet.Account else Sheet.Login },
                 contentAlignment = Alignment.Center,
             ) {
-                // QQ 给的头像常是空白图，所以人形图标垫在下面、头像盖在上面
-                Icon(Ic.Person, "账号", Modifier.size(22.dp), tint = Color.White)
-                if (s.avatar != null) NetImage(s.avatar, Modifier.fillMaxSize(), Color.Transparent)
+                Avatar(s, Modifier.fillMaxSize(), 22.dp)
             }
         }
     }
 }
 
-/** 分区标题：标题 + 右侧的小操作（文字或图标） */
+/** 头像：自己选的 > QQ 头像 > 人形图标 */
 @Composable
-fun SectionTitle(title: String, action: String? = null, icon: ImageVector? = null, onAction: (() -> Unit)? = null) {
+fun Avatar(s: AppState, modifier: Modifier, iconSize: Dp) {
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Icon(Ic.Person, "账号", Modifier.size(iconSize), tint = Color.White)
+        val c = s.customAvatar
+        if (c != null) Image(c, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else if (s.avatar != null) NetImage(s.avatar, Modifier.fillMaxSize(), Color.Transparent)
+    }
+}
+
+/** 分区标题：标题（可点，带 ›）+ 右侧的小操作（文字或图标） */
+@Composable
+fun SectionTitle(title: String, action: String? = null, icon: ImageVector? = null, onTitle: (() -> Unit)? = null, onAction: (() -> Unit)? = null) {
     val p = LocalPal.current
     Row(Modifier.fillMaxWidth().padding(start = Side, end = 10.dp, top = 26.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), color = p.text, style = Type.Title)
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.clip(RoundedCornerShape(8.dp)).then(if (onTitle != null) Modifier.clickable(onClick = onTitle) else Modifier),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = p.text, style = Type.Title)
+                if (onTitle != null) Icon(Ic.Chevron, null, Modifier.size(24.dp), tint = p.sub)
+            }
+        }
         if (onAction != null) Row(Modifier.clip(Capsule).clickable(onClick = onAction).padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) Icon(icon, null, Modifier.size(17.dp), tint = p.accent)
@@ -176,6 +191,9 @@ fun Loading() = Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = A
     CircularProgressIndicator(Modifier.size(26.dp), color = LocalPal.current.sub, strokeWidth = 2.dp)
 }
 
+@Composable
+private fun p0() = LocalPal.current.accent
+
 private val weekdays = listOf("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
 private fun today(): String = LocalDate.now().let { "${it.monthValue}月${it.dayOfMonth}日 ${weekdays[it.dayOfWeek.value - 1]}" }
 
@@ -190,14 +208,14 @@ fun rememberTone(url: String?, fallback: Color): Color {
 
 /** 首页大卡片：第一首的封面铺满，底部用封面主色渐隐，右下角播放 */
 @Composable
-fun HeroCard(songs: List<Song>) {
+fun HeroCard(songs: List<Song>, onOpen: () -> Unit) {
     val first = songs.firstOrNull() ?: return
     val tone = rememberTone(first.cover(500), Color(0xFF1C2E6B))
     Box(
         Modifier.padding(horizontal = Side).fillMaxWidth().aspectRatio(0.92f)
             .shadow(24.dp, RoundedCornerShape(26.dp), ambientColor = tone, spotColor = tone)
             .clip(RoundedCornerShape(26.dp)).background(tone)
-            .pressable { Playback.playList(songs, 0) },
+            .pressable(onOpen),
     ) {
         NetImage(first.cover(500), Modifier.fillMaxWidth().aspectRatio(1f), tone)
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to Color.Transparent, .42f to Color.Transparent, .78f to tone, 1f to tone)))
@@ -207,7 +225,8 @@ fun HeroCard(songs: List<Song>) {
             Text("${first.name} · ${first.singer} 等 ${songs.size} 首", Modifier.padding(top = 4.dp),
                 color = Color.White.copy(alpha = .8f), style = Type.Sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Box(Modifier.align(Alignment.BottomEnd).padding(20.dp).size(52.dp).clip(Capsule).background(Color.White),
+        Box(Modifier.align(Alignment.BottomEnd).padding(20.dp).size(52.dp).pressable { Playback.playList(songs, 0) }
+            .clip(Capsule).background(Color.White),
             contentAlignment = Alignment.Center) {
             Icon(Ic.Play, "播放", Modifier.size(26.dp), tint = tone)
         }
@@ -234,23 +253,51 @@ fun CoverRow(songs: List<Song>, size: Dp = 148.dp) {
     }
 }
 
+/** 2×2 封面拼贴（今日电台的封面） */
+@Composable
+fun CollageCover(songs: List<Song>, modifier: Modifier) {
+    val p = LocalPal.current
+    val four = songs.take(4)
+    Column(modifier.background(p.card)) {
+        listOf(0, 2).forEach { r ->
+            Row(Modifier.weight(1f)) {
+                listOf(0, 1).forEach { c -> NetImage(four.getOrNull(r + c)?.cover(300), Modifier.weight(1f).fillMaxHeight(), p.card) }
+            }
+        }
+    }
+}
+
 @Composable
 fun HomeScreen(s: AppState) {
+    if (s.showGuess) {
+        SongList(s, s.guess) {
+            CollectionHeader(s, "今日电台", "为你推荐 · ${s.guess.size} 首", s.guess, back = { s.showGuess = false }) { CollageCover(s.guess, it) }
+            Row(Modifier.fillMaxWidth().padding(horizontal = Side, vertical = 4.dp), horizontalArrangement = Arrangement.Center) {
+                Row(Modifier.clip(Capsule).clickable { s.loadGuess() }.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Ic.Refresh, null, Modifier.size(17.dp), tint = p0())
+                    Text("换一批", Modifier.padding(start = 4.dp), color = p0(), style = Type.Body)
+                }
+            }
+            if (s.guessLoading) Loading()
+        }
+        return
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = BottomInset)) {
         item { Header(s, "现在就听", caption = today()) }
         if (!s.loggedIn) item { LoginHint(s, "登录后为你推荐每日歌曲") }
         if (s.guessLoading && s.guess.isEmpty()) item { Loading() }
         if (s.guess.isNotEmpty()) {
-            item { HeroCard(s.guess) }
-            item { SectionTitle("猜你喜欢", "换一批", Ic.Refresh) { s.loadGuess() } }
+            item { HeroCard(s.guess) { s.showGuess = true } }
+            item { SectionTitle("猜你喜欢", "换一批", Ic.Refresh, onTitle = { s.showGuess = true }) { s.loadGuess() } }
             item { CoverRow(s.guess.drop(1)) }
         }
         if (Recent.songs.isNotEmpty()) {
-            item { SectionTitle("最近播放", "全部") { s.tab = Tab.Library; s.showRecent = true } }
+            item { SectionTitle("最近播放", onTitle = { s.tab = Tab.Library; s.showRecent = true }) }
             item { CoverRow(Recent.songs.take(15), 128.dp) }
         }
         if (Offline.songs.isNotEmpty()) {
-            item { SectionTitle("已下载", "全部") { s.tab = Tab.Library; s.showDownloads = true } }
+            item { SectionTitle("已下载", onTitle = { s.tab = Tab.Library; s.showDownloads = true }) }
             item { CoverRow(Offline.songs.take(15), 128.dp) }
         }
     }
@@ -423,6 +470,7 @@ fun TabBar(s: AppState, backdrop: Backdrop) {
                         Modifier.weight(1f).fillMaxHeight().clip(Capsule)
                             .clickable(remember { MutableInteractionSource() }, null) {
                                 if (t == s.tab && t == Tab.Library) { s.openPlaylist = null; s.showDownloads = false; s.showRecent = false }
+                                if (t == s.tab && t == Tab.Home) s.showGuess = false
                                 s.tab = t
                             },
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
@@ -537,14 +585,26 @@ fun QualitySheet(s: AppState, song: Song) {
 @Composable
 fun AccountSheet(s: AppState) {
     val p = LocalPal.current
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) s.setAvatar(uri) }
+    val choose = { pick.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        NetImage(s.avatar, Modifier.size(56.dp).clip(Capsule))
+        Avatar(s, Modifier.size(60.dp).clip(Capsule).background(Brush.linearGradient(listOf(Color(0xFF8E9BB5), Color(0xFF5A6684))))
+            .clickable { choose() }, 32.dp)
         Spacer(Modifier.width(14.dp))
-        Column {
+        Column(Modifier.weight(1f)) {
             SheetTitle("已登录")
             Text("QQ ${s.uin}", color = p.sub, fontSize = 13.sp)
         }
     }
+    Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("更换头像", Modifier.clip(Capsule).background(p.fill).clickable { choose() }.padding(horizontal = 16.dp, vertical = 9.dp),
+            color = p.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        if (s.customAvatar != null) Text("恢复 QQ 头像", Modifier.clip(Capsule).background(p.fill).clickable { s.clearAvatar() }
+            .padding(horizontal = 16.dp, vertical = 9.dp), color = p.sub, fontSize = 14.sp)
+    }
+    if (s.avatar == null && s.customAvatar == null) Text("QQ 没有返回这个账号的头像（可能是 QQ 的隐私设置），可以从相册选一张。",
+        Modifier.padding(top = 8.dp), color = p.sub, fontSize = 12.sp)
     Text("皮肤", Modifier.padding(top = 18.dp), color = p.sub, fontSize = 13.sp)
     Skin.entries.forEach { sk -> Choice(sk.label, "", sk == s.skin) { s.chooseSkin(sk) } }
     Text("下载的歌曲保存在 手机存储/Download/听屿", Modifier.padding(top = 14.dp), color = p.sub, fontSize = 13.sp)

@@ -6,6 +6,7 @@ import android.provider.MediaStore
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -32,6 +33,11 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
     var loggedIn by mutableStateOf(false)
     var uin by mutableStateOf(0L)
     var avatar by mutableStateOf<String?>(null)
+    /** 自己选的头像（QQ 对部分账号只返回空白头像），存在 files/avatar.jpg */
+    var customAvatar by mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+        private set
+    private val avatarFile = File(ctx.filesDir, "avatar.jpg")
+    var showGuess by mutableStateOf(false)
     var toast by mutableStateOf<String?>(null)
     var sheet by mutableStateOf<Sheet?>(null)
     var showNow by mutableStateOf(false)
@@ -53,6 +59,31 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
     var showRecent by mutableStateOf(false)
 
     fun say(msg: String) { toast = msg }
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            if (avatarFile.exists()) customAvatar = android.graphics.BitmapFactory.decodeFile(avatarFile.path)?.let {
+                it.asImageBitmap()
+            }
+        }
+    }
+
+    /** 从相册选的图：居中裁成正方形、缩到 512，存成 jpg */
+    fun setAvatar(uri: android.net.Uri) = scope.launch {
+        runCatching {
+            withContext(Dispatchers.IO) {
+                val src = ctx.contentResolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it) }
+                val side = minOf(src.width, src.height)
+                val sq = android.graphics.Bitmap.createBitmap(src, (src.width - side) / 2, (src.height - side) / 2, side, side)
+                val out = android.graphics.Bitmap.createScaledBitmap(sq, 512, 512, true)
+                avatarFile.outputStream().use { out.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, it) }
+                out
+            }
+        }.onSuccess { customAvatar = it.asImageBitmap(); say("头像已更换") }
+            .onFailure { say("读取图片失败") }
+    }
+
+    fun clearAvatar() { avatarFile.delete(); customAvatar = null }
 
     fun chooseSkin(s: Skin) { skin = s; prefs.edit().putString("skin", s.name).apply() }
 
