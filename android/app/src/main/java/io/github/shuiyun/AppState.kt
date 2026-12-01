@@ -22,6 +22,11 @@ private val PLAYABLE = setOf("flac", "mp3", "m4a", "ogg", "wav")
 
 sealed interface Sheet {
     data class Quality(val song: Song) : Sheet
+    /** 歌曲右边「…」：下载 / 加入歌单 */
+    data class SongMenu(val song: Song) : Sheet
+    data class AddTo(val song: Song) : Sheet
+    /** 新建歌单；带 song 时建好后顺手把这首歌加进去 */
+    data class NewPlaylist(val song: Song? = null) : Sheet
     data object Account : Sheet
     data object Login : Sheet
 }
@@ -38,6 +43,7 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
         private set
     private val avatarFile = File(ctx.filesDir, "avatar.jpg")
     var showGuess by mutableStateOf(false)
+    var showDaily by mutableStateOf(false)
     var toast by mutableStateOf<String?>(null)
     var sheet by mutableStateOf<Sheet?>(null)
     var showNow by mutableStateOf(false)
@@ -46,6 +52,9 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
 
     var guess by mutableStateOf<List<Song>>(emptyList())
     var guessLoading by mutableStateOf(false)
+    /** QQ 音乐「每日30首」，一天一份 */
+    var daily by mutableStateOf<List<Song>>(emptyList())
+    var dailyLoading by mutableStateOf(false)
 
     var query by mutableStateOf("")
     var results by mutableStateOf<List<Song>>(emptyList())
@@ -95,9 +104,9 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
         uin = s.optLong("uin")
         if (loggedIn) {
             avatar = runCatching { Core.req("avatar") as String }.getOrNull()?.takeUnless { Images.isBlank(it) }
-            loadGuess(); loadPlaylists()
+            loadDaily(); loadGuess(); loadPlaylists()
         } else {
-            avatar = null; guess = emptyList(); playlists = emptyList()
+            avatar = null; guess = emptyList(); daily = emptyList(); playlists = emptyList()
         }
     }
 
@@ -105,6 +114,12 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
         runCatching { Core.req("logout") }
         sheet = null
         refreshSession()
+    }
+
+    fun loadDaily() = scope.launch {
+        dailyLoading = true
+        runCatching { Core.songs("daily") }.onSuccess { daily = it }.onFailure { say(it.message ?: "每日30首加载失败") }
+        dailyLoading = false
     }
 
     fun loadGuess() = scope.launch {
@@ -128,8 +143,32 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
     fun loadPlaylists() = scope.launch {
         runCatching {
             val a = Core.req("playlists") as JSONArray
-            List(a.length()) { a.getJSONObject(it).let { p -> Playlist(p.getLong("id"), p.getString("name"), p.optInt("count"), p.optString("pic")) } }
+            List(a.length()) { a.getJSONObject(it).let { p -> Playlist(p.getLong("id"), p.getString("name"), p.optInt("count"), p.optString("pic"), p.optLong("dir")) } }
         }.onSuccess { playlists = it }.onFailure { say(it.message ?: "歌单加载失败") }
+    }
+
+    /** 在 QQ 音乐云端新建歌单（会同步到手机 QQ 音乐） */
+    fun createPlaylist(name: String, song: Song?) {
+        if (!loggedIn) { sheet = Sheet.Login; return }
+        scope.launch {
+            runCatching {
+                val r = Core.req("create_playlist", JSONObject().put("name", name.trim())) as JSONObject
+                if (song != null) Core.req("add_to_playlist", song.arg().put("dir", r.optLong("dir")))
+            }.onSuccess {
+                sheet = null
+                say(if (song != null) "已新建「${name.trim()}」并加入《${song.name}》" else "已新建歌单「${name.trim()}」")
+                loadPlaylists()
+            }.onFailure { say(it.message ?: "新建失败") }
+        }
+    }
+
+    fun addTo(pl: Playlist, song: Song) {
+        sheet = null
+        scope.launch {
+            runCatching { Core.req("add_to_playlist", song.arg().put("dir", pl.dir)) as Boolean }
+                .onSuccess { existed -> say(if (existed) "「${pl.name}」里已经有这首歌了" else "已加入「${pl.name}」"); if (!existed) loadPlaylists() }
+                .onFailure { say(it.message ?: "加入失败") }
+        }
     }
 
     fun open(p: Playlist) {

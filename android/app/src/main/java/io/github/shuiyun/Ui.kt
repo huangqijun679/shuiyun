@@ -29,6 +29,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -164,7 +168,7 @@ fun SongList(s: AppState, songs: List<Song>, top: @Composable () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = BottomInset)) {
         item { top() }
         itemsIndexed(songs, key = { i, so -> "$i${so.mid}" }) { i, song ->
-            SongRow(song, song == current, onMore = { s.sheet = Sheet.Quality(song) }) { Playback.playList(songs, i) }
+            SongRow(song, song == current, onMore = { s.sheet = Sheet.SongMenu(song) }) { Playback.playList(songs, i) }
             Box(Modifier.padding(start = 84.dp).fillMaxWidth().height(0.5.dp).background(p.line))
         }
     }
@@ -208,7 +212,7 @@ fun rememberTone(url: String?, fallback: Color): Color {
 
 /** 首页大卡片：第一首的封面铺满，底部用封面主色渐隐，右下角播放 */
 @Composable
-fun HeroCard(songs: List<Song>, onOpen: () -> Unit) {
+fun HeroCard(songs: List<Song>, title: String, label: String, onOpen: () -> Unit) {
     val first = songs.firstOrNull() ?: return
     val tone = rememberTone(first.cover(500), Color(0xFF1C2E6B))
     Box(
@@ -220,8 +224,8 @@ fun HeroCard(songs: List<Song>, onOpen: () -> Unit) {
         NetImage(first.cover(500), Modifier.fillMaxWidth().aspectRatio(1f), tone)
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to Color.Transparent, .42f to Color.Transparent, .78f to tone, 1f to tone)))
         Column(Modifier.align(Alignment.BottomStart).padding(start = 22.dp, end = 86.dp, bottom = 22.dp)) {
-            Text("为你推荐", color = Color.White.copy(alpha = .75f), style = Type.Caption)
-            Text("今日电台", Modifier.padding(top = 2.dp), color = Color.White, style = Type.Large.copy(fontSize = 30.sp))
+            Text(label, color = Color.White.copy(alpha = .75f), style = Type.Caption)
+            Text(title, Modifier.padding(top = 2.dp), color = Color.White, style = Type.Large.copy(fontSize = 30.sp))
             Text("${first.name} · ${first.singer} 等 ${songs.size} 首", Modifier.padding(top = 4.dp),
                 color = Color.White.copy(alpha = .8f), style = Type.Sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -253,7 +257,7 @@ fun CoverRow(songs: List<Song>, size: Dp = 148.dp) {
     }
 }
 
-/** 2×2 封面拼贴（今日电台的封面） */
+/** 2×2 封面拼贴（每日30首 / 猜你喜欢的封面） */
 @Composable
 fun CollageCover(songs: List<Song>, modifier: Modifier) {
     val p = LocalPal.current
@@ -269,9 +273,16 @@ fun CollageCover(songs: List<Song>, modifier: Modifier) {
 
 @Composable
 fun HomeScreen(s: AppState) {
+    if (s.showDaily) {
+        SongList(s, s.daily) {
+            CollectionHeader(s, "每日30首", "${today()} · 每天更新", s.daily, back = { s.showDaily = false }) { CollageCover(s.daily, it) }
+            if (s.dailyLoading) Loading()
+        }
+        return
+    }
     if (s.showGuess) {
         SongList(s, s.guess) {
-            CollectionHeader(s, "今日电台", "为你推荐 · ${s.guess.size} 首", s.guess, back = { s.showGuess = false }) { CollageCover(s.guess, it) }
+            CollectionHeader(s, "猜你喜欢", "个性电台 · ${s.guess.size} 首", s.guess, back = { s.showGuess = false }) { CollageCover(s.guess, it) }
             Row(Modifier.fillMaxWidth().padding(horizontal = Side, vertical = 4.dp), horizontalArrangement = Arrangement.Center) {
                 Row(Modifier.clip(Capsule).clickable { s.loadGuess() }.padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -286,11 +297,12 @@ fun HomeScreen(s: AppState) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = BottomInset)) {
         item { Header(s, "现在就听", caption = today()) }
         if (!s.loggedIn) item { LoginHint(s, "登录后为你推荐每日歌曲") }
-        if (s.guessLoading && s.guess.isEmpty()) item { Loading() }
+        if (s.dailyLoading && s.daily.isEmpty()) item { Loading() }
+        if (s.daily.isNotEmpty()) item { HeroCard(s.daily, "每日30首", "为你推荐 · 每天更新") { s.showDaily = true } }
+        if (s.guessLoading && s.guess.isEmpty() && s.daily.isNotEmpty()) item { Loading() }
         if (s.guess.isNotEmpty()) {
-            item { HeroCard(s.guess) { s.showGuess = true } }
             item { SectionTitle("猜你喜欢", "换一批", Ic.Refresh, onTitle = { s.showGuess = true }) { s.loadGuess() } }
-            item { CoverRow(s.guess.drop(1)) }
+            item { CoverRow(s.guess) }
         }
         if (Recent.songs.isNotEmpty()) {
             item { SectionTitle("最近播放", onTitle = { s.tab = Tab.Library; s.showRecent = true }) }
@@ -415,13 +427,18 @@ fun LibraryScreen(s: AppState) {
                 QuickTile(R.drawable.cover_recent, "最近播放", "${Recent.songs.size} 首", Modifier.weight(1f)) { s.showRecent = true }
             }
             if (!s.loggedIn) { Spacer(Modifier.height(16.dp)); LoginHint(s, "登录后显示你的歌单") }
-            else if (s.playlists.isNotEmpty()) SectionTitle("我的歌单")
+            else SectionTitle("我的歌单")
         }
-        s.playlists.chunked(2).forEach { row ->
-            item(key = row.first().id) {
+        val cells: List<Playlist?> = if (s.loggedIn) s.playlists + null else emptyList()
+        cells.chunked(2).forEach { row ->
+            item(key = row.first()?.id ?: -1L) {
                 Row(Modifier.padding(horizontal = Side).padding(bottom = 18.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     row.forEach { pl ->
-                        Column(Modifier.weight(1f).pressable { s.open(pl) }) {
+                        if (pl == null) Column(Modifier.weight(1f).pressable { s.sheet = Sheet.NewPlaylist() }) {
+                            NewPlaylistArt(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)))
+                            Text("添加歌单", Modifier.padding(top = 8.dp), color = p.text, style = Type.Body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium))
+                            Text("同步到 QQ 音乐", color = p.sub, style = Type.Sub)
+                        } else Column(Modifier.weight(1f).pressable { s.open(pl) }) {
                             PlaylistCover(pl, Modifier.fillMaxWidth().aspectRatio(1f).shadow(8.dp, RoundedCornerShape(14.dp))
                                 .clip(RoundedCornerShape(14.dp)))
                             Text(pl.name, Modifier.padding(top = 8.dp), color = p.text, style = Type.Body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
@@ -470,7 +487,7 @@ fun TabBar(s: AppState, backdrop: Backdrop) {
                         Modifier.weight(1f).fillMaxHeight().clip(Capsule)
                             .clickable(remember { MutableInteractionSource() }, null) {
                                 if (t == s.tab && t == Tab.Library) { s.openPlaylist = null; s.showDownloads = false; s.showRecent = false }
-                                if (t == s.tab && t == Tab.Home) s.showGuess = false
+                                if (t == s.tab && t == Tab.Home) { s.showGuess = false; s.showDaily = false }
                                 s.tab = t
                             },
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
@@ -541,13 +558,16 @@ fun SheetHost(s: AppState, backdrop: Backdrop) {
             var last by remember { mutableStateOf<Sheet>(Sheet.Account) }
             if (sheet != null) last = sheet
             Column(
-                Modifier.navigationBarsPadding().padding(10.dp).fillMaxWidth()
+                Modifier.navigationBarsPadding().imePadding().padding(10.dp).fillMaxWidth()
                     .glass(backdrop, RoundedCornerShape(34.dp), p.bg.copy(alpha = if (p.dark) .62f else .7f), blurRadius = 16.dp)
                     .clickable(remember { MutableInteractionSource() }, null) {}
                     .padding(22.dp),
             ) {
                 when (val sh = last) {
                     is Sheet.Quality -> QualitySheet(s, sh.song)
+                    is Sheet.SongMenu -> SongMenuSheet(s, sh.song)
+                    is Sheet.AddTo -> AddToSheet(s, sh.song)
+                    is Sheet.NewPlaylist -> NewPlaylistSheet(s, sh.song)
                     Sheet.Account -> AccountSheet(s)
                     Sheet.Login -> LoginSheet(s)
                 }
@@ -580,6 +600,90 @@ fun QualitySheet(s: AppState, song: Song) {
     Choice("标准", "128k MP3") { s.download(song, "standard") }
     Choice("高品质", "320k MP3") { s.download(song, "high") }
     Choice("无损", "FLAC") { s.download(song, "lossless") }
+}
+
+/** 歌曲「…」菜单 */
+@Composable
+fun SongMenuSheet(s: AppState, song: Song) {
+    val p = LocalPal.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        NetImage(song.cover(150), Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)), p.card)
+        Column(Modifier.padding(start = 14.dp).weight(1f)) {
+            SheetTitle(song.name)
+            Text(song.singer, color = p.sub, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    MenuItem(Ic.Download, "下载") { s.sheet = Sheet.Quality(song) }
+    MenuItem(Ic.AddList, "加入歌单") { s.sheet = if (s.loggedIn) Sheet.AddTo(song) else Sheet.Login }
+}
+
+@Composable
+private fun MenuItem(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, onClick: () -> Unit) {
+    val p = LocalPal.current
+    Row(Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(p.fill).clickable(onClick = onClick)
+        .padding(horizontal = 16.dp, vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(22.dp), tint = p.accent)
+        Text(title, Modifier.padding(start = 14.dp), color = p.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** 选择要加入的歌单（只列能加歌的，自己建的和「我喜欢」） */
+@Composable
+fun AddToSheet(s: AppState, song: Song) {
+    val p = LocalPal.current
+    SheetTitle("加入歌单")
+    val lists = s.playlists.filter { it.dir != 0L }
+    LazyColumn(Modifier.padding(top = 6.dp).heightIn(max = 420.dp)) {
+        item {
+            Row(Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { s.sheet = Sheet.NewPlaylist(song) }
+                .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                NewPlaylistArt(Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)))
+                Text("新建歌单", Modifier.padding(start = 14.dp), color = p.accent, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        items(lists, key = { it.id }) { pl ->
+            Row(Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { s.addTo(pl, song) }
+                .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                PlaylistCover(pl, Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)))
+                Column(Modifier.padding(start = 14.dp).weight(1f)) {
+                    Text(pl.name, color = p.text, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${pl.count} 首", color = p.sub, fontSize = 13.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NewPlaylistSheet(s: AppState, song: Song?) {
+    val p = LocalPal.current
+    var name by remember { mutableStateOf("") }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    SheetTitle("新建歌单")
+    Text("会同步到你的 QQ 音乐", Modifier.padding(top = 4.dp), color = p.sub, fontSize = 13.sp)
+    BasicTextField(name, { if (it.length <= 40) name = it }, Modifier.padding(top = 14.dp).fillMaxWidth().focusRequester(focus)
+        .clip(RoundedCornerShape(14.dp)).background(p.fill).padding(horizontal = 14.dp, vertical = 14.dp),
+        singleLine = true, textStyle = TextStyle(color = p.text, fontSize = 16.sp), cursorBrush = SolidColor(p.accent),
+        decorationBox = { inner -> Box { if (name.isEmpty()) Text("歌单名称", color = p.sub, fontSize = 16.sp); inner() } })
+    val ok = name.isNotBlank()
+    Text("创建", Modifier.padding(top = 14.dp).fillMaxWidth().clip(Capsule).background(if (ok) p.accent else p.fill)
+        .clickable(enabled = ok) { s.createPlaylist(name, song) }.padding(14.dp),
+        color = if (ok) Color.White else p.sub, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+}
+
+/** 「添加歌单」卡片：纯色底 + 细长十字 */
+@Composable
+fun NewPlaylistArt(modifier: Modifier) {
+    val p = LocalPal.current
+    Box(modifier.background(p.card).drawBehind {
+        val len = size.minDimension * .34f
+        val w = (size.minDimension * .022f).coerceAtLeast(1.5.dp.toPx())
+        val c = center
+        drawLine(p.sub, c.copy(y = c.y - len / 2), c.copy(y = c.y + len / 2), w, StrokeCap.Round)
+        drawLine(p.sub, c.copy(x = c.x - len / 2), c.copy(x = c.x + len / 2), w, StrokeCap.Round)
+    })
 }
 
 @Composable

@@ -68,10 +68,20 @@ fn dispatch(op: &str, a: Value) -> Result<Value> {
         "playlists" => json!(api
             .user_playlists()?
             .iter()
-            .map(|p| json!({"id": p.id, "name": p.name, "count": p.count, "pic": p.pic}))
+            .map(|p| json!({"id": p.id, "dir": p.dir_id, "name": p.name, "count": p.count, "pic": p.pic}))
             .collect::<Vec<_>>()),
         "playlist" => json!(api.playlist_songs(a["id"].as_u64().unwrap_or(0))?),
         "guess" => json!(api.guess_you_like()?),
+        "daily" => json!(api.daily30()?),
+        "create_playlist" => {
+            let (id, dir) = api.create_playlist(a["name"].as_str().unwrap_or(""))?;
+            json!({"id": id, "dir": dir})
+        }
+        "add_to_playlist" => json!(api.add_to_playlist(a["dir"].as_u64().unwrap_or(0), &song(&a)?)?),
+        "comments" => {
+            let (list, total, more) = api.comments(a["id"].as_u64().unwrap_or(0), a["mid"].as_str().unwrap_or(""), a["page"].as_u64().unwrap_or(0) as u32)?;
+            json!({"list": list, "total": total, "more": more})
+        }
         "avatar" => json!(api.avatar_url()?),
         // 启动/回到前台时调用：快过期就用 refresh_key 续期，返回是否续期了
         "refresh" => json!(api.refresh_if_needed()?),

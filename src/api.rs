@@ -22,6 +22,9 @@ const WX_APPID: &str = "wx48db31d50e334801";
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Song {
     pub mid: String,
+    /// 数字 id（评论接口要用）；旧的缓存/下载记录里没有，为 0
+    #[serde(default)]
+    pub id: u64,
     pub media_mid: String,
     pub name: String,
     pub singer: String,
@@ -50,6 +53,7 @@ impl Song {
             interval: v["interval"].as_u64().unwrap_or(0) as u32,
             pay_play: v["pay"]["pay_play"].as_u64().unwrap_or(0) as u8,
             pay_down: v["pay"]["pay_down"].as_u64().unwrap_or(1) as u8,
+            id: v["id"].as_u64().or_else(|| v["id"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0),
             mid,
         })
     }
@@ -79,9 +83,21 @@ pub struct Downloaded {
     pub note: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct Comment {
+    pub nick: String,
+    pub avatar: String,
+    pub content: String,
+    /// 秒级时间戳
+    pub time: u64,
+    pub praise: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Playlist {
     pub id: u64,
+    /// 账号内的歌单序号（加歌/删歌要用）；旧接口拿不到时为 0
+    pub dir_id: u64,
     pub name: String,
     pub count: u64,
     /// 歌单封面（https），可能为空
@@ -555,6 +571,7 @@ impl Api {
                     .iter()
                     .map(|p| Playlist {
                         id: p["tid"].as_u64().unwrap_or(0),
+                        dir_id: p["dirId"].as_u64().unwrap_or(0),
                         name: p["dirName"].as_str().unwrap_or("").to_string(),
                         count: p["songNum"].as_u64().unwrap_or(0),
                         pic: https(p["picUrl"].as_str().or(p["bigpicUrl"].as_str()).unwrap_or("")),
@@ -574,6 +591,7 @@ impl Api {
             .iter()
             .map(|p| Playlist {
                 id: p["tid"].as_u64().unwrap_or(0),
+                dir_id: p["dirid"].as_u64().unwrap_or(0),
                 name: p["diss_name"].as_str().unwrap_or("").to_string(),
                 count: p["song_cnt"].as_u64().unwrap_or(0),
                 pic: https(p["diss_cover"].as_str().unwrap_or("")),
@@ -602,6 +620,92 @@ impl Api {
             json!({"disstid": id, "song_begin": 0, "song_num": 1000, "onlysonglist": 0, "tag": 1, "userinfo": 1}),
         )?;
         Ok(songs_of(&d["songlist"]))
+    }
+
+    /// 在 QQ 音乐云端新建歌单，返回 (tid, dirId)
+    pub fn create_playlist(&self, name: &str) -> Result<(u64, u64)> {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("歌单名不能为空");
+        }
+        if !self.session().logged_in() {
+            bail!("请先登录");
+        }
+        let d = self.call("music.musicasset.PlaylistBaseWrite", "AddPlaylist", json!({"dirName": name}))?;
+        if d["retCode"].as_i64().unwrap_or(0) != 0 {
+            bail!("新建歌单失败：{}", d["msg"].as_str().filter(|m| !m.is_empty()).unwrap_or("QQ 音乐拒绝了这个名字"));
+        }
+        let r = &d["result"];
+        Ok((r["tid"].as_u64().unwrap_or(0), r["dirId"].as_u64().unwrap_or(0)))
+    }
+
+    /// 把歌加到自己的歌单（dirId，「我喜欢」也是其中一个）。返回 true 表示歌单里本来就有
+    pub fn add_to_playlist(&self, dir_id: u64, song: &Song) -> Result<bool> {
+        if dir_id == 0 {
+            bail!("这个歌单不能加歌");
+        }
+        let id = if song.id != 0 { song.id } else { self.song_id(&song.mid)? };
+        let d = self.call(
+            "music.musicasset.PlaylistDetailWrite",
+            "AddSonglist",
+            json!({"dirId": dir_id, "v_songInfo": [{"songType": 0, "songId": id}]}),
+        )?;
+        if d["retCode"].as_i64().unwrap_or(0) != 0 {
+            bail!("加入歌单失败：{}", d["msg"].as_str().unwrap_or(""));
+        }
+        Ok(d["result"]["songlist"][0]["existed"].as_i64().unwrap_or(0) != 0)
+    }
+
+    /// 每日 30 首：QQ 音乐首页推荐流「为你打造」里标题为「每日30首」的歌单卡片，
+    /// 歌单 id 每个账号固定，内容每天更新一次。
+    pub fn daily30(&self) -> Result<Vec<Song>> {
+        if !self.session().logged_in() {
+            bail!("请先登录");
+        }
+        let d = self.call("music.recommend.RecommendFeed", "get_recommend_feed", json!({"direction": 0, "page": 1, "s_num": 0}))?;
+        let id = d["v_shelf"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|sh| sh["v_niche"].as_array().into_iter().flatten())
+            .flat_map(|n| n["v_card"].as_array().into_iter().flatten())
+            .find(|c| c["title"].as_str().is_some_and(|t| t.contains("每日30首")))
+            .and_then(|c| c["id"].as_str().and_then(|s| s.parse::<u64>().ok()).or(c["id"].as_u64()))
+            .context("推荐流里没有每日30首")?;
+        self.playlist_songs(id)
+    }
+
+    /// 歌曲的数字 id（旧的播放/下载记录里只有 mid）
+    pub fn song_id(&self, mid: &str) -> Result<u64> {
+        let d = self.call("music.pf_song_detail_svr", "get_song_detail_yqq", json!({"song_type": 0, "song_mid": mid}))?;
+        d["track_info"]["id"].as_u64().filter(|&i| i != 0).context("查不到这首歌")
+    }
+
+    /// 歌曲热门评论（只读），page 从 0 开始。返回 (评论, 总评论数, 是否还有更多)
+    pub fn comments(&self, song_id: u64, mid: &str, page: u32) -> Result<(Vec<Comment>, u64, bool)> {
+        let song_id = if song_id != 0 { song_id } else { self.song_id(mid)? };
+        let d = self.call(
+            "music.globalComment.CommentRead",
+            "GetHotCommentList",
+            json!({"BizType": 1, "BizId": song_id.to_string(), "LastCommentSeqNo": "", "PageSize": 20,
+                   "PageNum": page, "HotType": 1, "WithAirborne": 0, "PicEnable": 1}),
+        )?;
+        let l = &d["CommentList"];
+        let list = l["Comments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| Comment {
+                nick: c["Nick"].as_str().unwrap_or("").to_string(),
+                avatar: https(c["Avatar"].as_str().unwrap_or("")),
+                content: c["Content"].as_str().unwrap_or("").trim().to_string(),
+                time: c["PubTime"].as_u64().unwrap_or(0),
+                praise: c["PraiseNum"].as_u64().unwrap_or(0),
+            })
+            .filter(|c| !c.content.is_empty())
+            .collect();
+        let total = d["TotalCmNum"].as_u64().or(l["Total"].as_u64()).unwrap_or(0);
+        Ok((list, total, l["HasMore"].as_u64().unwrap_or(0) == 1))
     }
 
     /// “猜你喜欢”个性电台（需要登录）
@@ -930,6 +1034,19 @@ mod live {
 
     #[test]
     #[ignore]
+    fn daily_and_comments() {
+        let api = Api::new();
+        let d = api.daily30().unwrap();
+        println!("daily30: {} 首, 首歌 {} id={}", d.len(), d[0].name, d[0].id);
+        let (c, total, more) = api.comments(0, &d[0].mid, 0).unwrap();
+        println!("song_id by mid = {:?}", api.song_id(&d[0].mid));
+        println!("comments: {} 条 / 共 {total}, more={more}, top={:?}", c.len(), c.first().map(|c| (&c.nick, c.praise)));
+        let (c2, _, _) = api.comments(d[0].id, "", 1).unwrap();
+        println!("page2: {} 条, 与第一页不同={}", c2.len(), c2.first().map(|x| x.content.clone()) != c.first().map(|x| x.content.clone()));
+    }
+
+    #[test]
+    #[ignore]
     fn guess() {
         let t = std::time::Instant::now();
         let g = Api::new().guess_you_like().unwrap();
@@ -959,4 +1076,6 @@ mod live {
         }
     }
 }
+
+
 

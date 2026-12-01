@@ -61,7 +61,8 @@ private fun fmt(ms: Long): String {
 @Composable
 fun NowPlaying(s: AppState, backdrop: LayerBackdrop) {
     val song = Playback.current ?: return
-    var lyricsMode by remember { mutableStateOf(false) }
+    // 0 = 封面，1 = 歌词，2 = 评论
+    var view by remember { mutableIntStateOf(0) }
     var pos by remember { mutableLongStateOf(0L) }
     var dur by remember { mutableLongStateOf(0L) }
     var dragY by remember { mutableFloatStateOf(0f) }
@@ -110,12 +111,12 @@ fun NowPlaying(s: AppState, backdrop: LayerBackdrop) {
                 contentAlignment = Alignment.Center,
             ) { Box(Modifier.size(38.dp, 5.dp).clip(Capsule).background(White.copy(alpha = .4f))) }
 
-            AnimatedContent(lyricsMode, Modifier.weight(1f), label = "mode",
-                transitionSpec = { fadeIn(tween(320)) togetherWith fadeOut(tween(200)) }) { lyr ->
-                if (lyr) Column(Modifier.fillMaxSize()) {
-                    // 歌词模式：顶部小封面 + 歌名，点一下回到封面
+            AnimatedContent(view, Modifier.weight(1f), label = "mode",
+                transitionSpec = { fadeIn(tween(320)) togetherWith fadeOut(tween(200)) }) { v ->
+                if (v != 0) Column(Modifier.fillMaxSize()) {
+                    // 歌词/评论模式：顶部小封面 + 歌名，点一下回到封面
                     Row(Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                        .clickable { lyricsMode = false }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        .clickable { view = 0 }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         NetImage(song.cover(150), Modifier.size(56.dp).shadow(10.dp, RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp)), tone)
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
@@ -123,7 +124,9 @@ fun NowPlaying(s: AppState, backdrop: LayerBackdrop) {
                             Text(song.singer, color = White.copy(alpha = .6f), style = Type.Body, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    Box(Modifier.weight(1f)) { Lyrics(pos) { Playback.player.seekTo(it); pos = it } }
+                    Box(Modifier.weight(1f)) {
+                        if (v == 1) Lyrics(pos) { Playback.player.seekTo(it); pos = it } else Comments(song, tone)
+                    }
                 }
                 else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     val scale by animateFloatAsState(if (playing) 1f else .8f, spring(.62f, 180f), label = "cover")
@@ -139,20 +142,20 @@ fun NowPlaying(s: AppState, backdrop: LayerBackdrop) {
                                     if (dx < -120) Playback.next() else if (dx > 120) Playback.prev(); dx = 0f
                                 }) { _, d -> dx += d }
                             }
-                            .pointerInput(song) { detectTapGestures { lyricsMode = true } },
+                            .pointerInput(song) { detectTapGestures { view = 1 } },
                         tone,
                     )
                 }
             }
 
             Spacer(Modifier.height(22.dp))
-            if (!lyricsMode) Row(verticalAlignment = Alignment.CenterVertically) {
+            if (view == 0) Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(song.name, color = White, style = Type.Title.copy(fontSize = 21.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(song.singer, Modifier.padding(top = 2.dp), color = White.copy(alpha = .62f), style = Type.Body.copy(fontSize = 18.sp),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Box(Modifier.size(34.dp).clip(Capsule).background(White.copy(alpha = .16f)).clickable { s.sheet = Sheet.Quality(song) },
+                Box(Modifier.size(34.dp).clip(Capsule).background(White.copy(alpha = .16f)).clickable { s.sheet = Sheet.SongMenu(song) },
                     contentAlignment = Alignment.Center) {
                     androidx.compose.material3.Icon(Ic.More, "下载", Modifier.size(20.dp), tint = White)
                     if (Offline.has(song)) DoneBadge(Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp), 14.dp)
@@ -175,9 +178,9 @@ fun NowPlaying(s: AppState, backdrop: LayerBackdrop) {
             }
 
             Box(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-                Box(Modifier.align(Alignment.CenterStart)) {
-                    Glyph(Ic.Lyrics, 24.dp, 44.dp, if (lyricsMode) White else White.copy(alpha = .6f),
-                        if (lyricsMode) White.copy(alpha = .18f) else Color.Transparent) { lyricsMode = !lyricsMode }
+                Row(Modifier.align(Alignment.CenterStart), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Glyph(Ic.Comment, 24.dp, 44.dp, if (view == 2) White else White.copy(alpha = .6f),
+                        if (view == 2) White.copy(alpha = .18f) else Color.Transparent) { view = if (view == 2) 0 else 2 }
                 }
                 Text("${Playback.index + 1} / ${Playback.queue.size}", Modifier.align(Alignment.Center),
                     color = White.copy(alpha = .45f), style = Type.Caption.copy(fontWeight = FontWeight.Medium))

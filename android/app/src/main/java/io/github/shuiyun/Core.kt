@@ -40,6 +40,8 @@ object Core {
 /** 与 Rust 的 api::Song 一一对应；原始 JSON 原样回传给 Rust。 */
 class Song(val json: JSONObject) {
     val mid: String = json.optString("mid")
+    /** 数字 id（评论用）；旧记录里没有时为 0，Rust 会按 mid 查 */
+    val id: Long = json.optLong("id")
     val name: String = json.optString("name")
     val singer: String = json.optString("singer")
     val album: String = json.optString("album")
@@ -56,6 +58,7 @@ class Song(val json: JSONObject) {
     override fun hashCode() = mid.hashCode()
 }
 
-class Playlist(val id: Long, val name: String, val count: Int, val pic: String = "")
+/** id = tid（读歌单用），dir = 账号内序号（加歌用，0 表示不能加） */
+class Playlist(val id: Long, val name: String, val count: Int, val pic: String = "", val dir: Long = 0)
 
 class LyricLine(val ms: Long, val text: String)
