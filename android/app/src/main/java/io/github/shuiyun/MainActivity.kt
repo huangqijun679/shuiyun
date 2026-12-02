@@ -64,6 +64,12 @@ class MainActivity : ComponentActivity() {
                 Skin.Black -> BlackPal
                 Skin.Claude -> ClaudePal
             }
+            // 只有播放页可以横过来（跟随系统的自动旋转/方向锁），其它页面一律竖屏
+            val nowOpen = s.showNow && Playback.current != null
+            LaunchedEffect(nowOpen) {
+                requestedOrientation = if (nowOpen) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+                    else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
             val view = LocalView.current
             SideEffect {
                 WindowCompat.getInsetsController(window, view).apply {
