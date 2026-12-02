@@ -128,6 +128,17 @@ class AppState(private val ctx: Context, val scope: CoroutineScope) {
         guessLoading = false
     }
 
+    /** 播放页点歌手名：收起播放页，切到搜索并搜这个歌手 */
+    fun searchSinger(name: String) {
+        val q = name.trim()
+        if (q.isEmpty()) return
+        showNow = false
+        tab = Tab.Search
+        query = q
+        results = emptyList()
+        search()
+    }
+
     fun search() {
         val q = query.trim()
         if (q.isEmpty()) return

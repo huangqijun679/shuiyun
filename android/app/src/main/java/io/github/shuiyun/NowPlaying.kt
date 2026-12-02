@@ -27,10 +27,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -152,7 +154,20 @@ fun NowPlaying(s: AppState, backdrop: LayerBackdrop) {
             if (view == 0) Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(song.name, color = White, style = Type.Title.copy(fontSize = 21.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(song.singer, Modifier.padding(top = 2.dp), color = White.copy(alpha = .62f), style = Type.Body.copy(fontSize = 18.sp),
+                    // 歌手名可点：多位歌手（A / B）各自是一个链接，点哪个搜哪个
+                    val singers = song.singer.split(" / ").map { it.trim() }.filter { it.isNotEmpty() }
+                    // 去掉系统默认的链接样式（紫色下划线），按下时变亮
+                    val linkStyle = androidx.compose.ui.text.TextLinkStyles(
+                        style = androidx.compose.ui.text.SpanStyle(color = White.copy(alpha = .62f), textDecoration = androidx.compose.ui.text.style.TextDecoration.None),
+                        pressedStyle = androidx.compose.ui.text.SpanStyle(color = White),
+                    )
+                    val linked = androidx.compose.ui.text.buildAnnotatedString {
+                        singers.forEachIndexed { i, name ->
+                            if (i > 0) append(" / ")
+                            withLink(androidx.compose.ui.text.LinkAnnotation.Clickable(name, linkStyle) { s.searchSinger(name) }) { append(name) }
+                        }
+                    }
+                    Text(linked, Modifier.padding(top = 2.dp), color = White.copy(alpha = .62f), style = Type.Body.copy(fontSize = 18.sp),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Box(Modifier.size(34.dp).clip(Capsule).background(White.copy(alpha = .16f)).clickable { s.sheet = Sheet.SongMenu(song) },
@@ -163,7 +178,7 @@ fun NowPlaying(s: AppState, backdrop: LayerBackdrop) {
             }
 
             Spacer(Modifier.height(18.dp))
-            Progress(pos, dur) { Playback.player.seekTo(it); pos = it }
+            Progress(pos, dur, song.climax) { Playback.player.seekTo(it); pos = it }
             Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
                 Text(fmt(pos), color = White.copy(alpha = .5f), style = Type.Caption.copy(fontWeight = FontWeight.Medium))
                 Spacer(Modifier.weight(1f))
@@ -214,13 +229,24 @@ private fun Glyph(icon: androidx.compose.ui.graphics.vector.ImageVector, iconSiz
 
 /** 细进度条：平时 4dp，拖动时变粗并跟手。 */
 @Composable
-private fun Progress(pos: Long, dur: Long, seek: (Long) -> Unit) {
+private fun Progress(pos: Long, dur: Long, climax: LongRange?, seek: (Long) -> Unit) {
     var dragging by remember { mutableStateOf<Float?>(null) }
     val h by animateFloatAsState(if (dragging != null) 11f else 4f, spring(.6f, 500f), label = "bar")
     val frac = dragging ?: if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f
+    // 高潮片段（QQ 的试听段）：进度条上提亮这一段，起点画一个小点；点到小点附近直接跳到高潮开头
+    val hi = climax?.takeIf { dur > 0 && it.first < dur }
+    val hiStart = hi?.let { it.first.toFloat() / dur }
+    val hiEnd = hi?.let { (it.last.toFloat() / dur).coerceAtMost(1f) }
+    val snap = with(LocalDensity.current) { 22.dp.toPx() }
     Box(
         Modifier.fillMaxWidth().height(24.dp)
-            .pointerInput(dur) { detectTapGestures { o -> seek((o.x / size.width * dur).toLong()) } }
+            .pointerInput(dur, hi) {
+                detectTapGestures { o ->
+                    val dotX = hiStart?.let { it * size.width }
+                    if (dotX != null && kotlin.math.abs(o.x - dotX) <= snap) seek(hi!!.first)
+                    else seek((o.x / size.width * dur).toLong())
+                }
+            }
             .pointerInput(dur) {
                 detectHorizontalDragGestures(
                     onDragStart = { o: Offset -> dragging = (o.x / size.width).coerceIn(0f, 1f) },
@@ -231,8 +257,15 @@ private fun Progress(pos: Long, dur: Long, seek: (Long) -> Unit) {
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(Modifier.fillMaxWidth().height(h.dp).clip(Capsule).background(White.copy(alpha = .22f))) {
+            if (hiStart != null && hiEnd != null) Box(Modifier.fillMaxHeight().fillMaxWidth(hiEnd).padding(start = 0.dp)
+                .drawBehind { drawRect(White.copy(alpha = .22f), topLeft = androidx.compose.ui.geometry.Offset(size.width * hiStart / hiEnd, 0f)) })
             Box(Modifier.fillMaxHeight().fillMaxWidth(frac).background(White.copy(alpha = if (dragging != null) 1f else .82f)))
         }
+        if (hiStart != null) Box(Modifier.fillMaxWidth().height(24.dp).drawBehind {
+            val c = androidx.compose.ui.geometry.Offset(size.width * hiStart, size.height / 2)
+            drawCircle(White.copy(alpha = .25f), radius = 8.dp.toPx(), center = c)
+            drawCircle(White, radius = 4.5.dp.toPx(), center = c)
+        })
     }
 }
 

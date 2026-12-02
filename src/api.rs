@@ -25,6 +25,11 @@ pub struct Song {
     /// 数字 id（评论接口要用）；旧的缓存/下载记录里没有，为 0
     #[serde(default)]
     pub id: u64,
+    /// QQ 标注的高潮/试听片段（毫秒），没有时为 0
+    #[serde(default)]
+    pub climax_begin: u32,
+    #[serde(default)]
+    pub climax_end: u32,
     pub media_mid: String,
     pub name: String,
     pub singer: String,
@@ -53,6 +58,8 @@ impl Song {
             interval: v["interval"].as_u64().unwrap_or(0) as u32,
             pay_play: v["pay"]["pay_play"].as_u64().unwrap_or(0) as u8,
             pay_down: v["pay"]["pay_down"].as_u64().unwrap_or(1) as u8,
+            climax_begin: v["file"]["try_begin"].as_u64().unwrap_or(0) as u32,
+            climax_end: v["file"]["try_end"].as_u64().unwrap_or(0) as u32,
             id: v["id"].as_u64().or_else(|| v["id"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0),
             mid,
         })

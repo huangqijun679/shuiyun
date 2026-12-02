@@ -42,6 +42,8 @@ class Song(val json: JSONObject) {
     val mid: String = json.optString("mid")
     /** 数字 id（评论用）；旧记录里没有时为 0，Rust 会按 mid 查 */
     val id: Long = json.optLong("id")
+    /** 高潮片段（毫秒）；QQ 没标注时为 null */
+    val climax: LongRange? = json.optLong("climax_begin").let { b -> val e = json.optLong("climax_end"); if (b > 0 && e > b) b..e else null }
     val name: String = json.optString("name")
     val singer: String = json.optString("singer")
     val album: String = json.optString("album")
